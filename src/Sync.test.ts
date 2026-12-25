@@ -1,3 +1,6 @@
+import type {UpdateLogChunkV1} from './Sync';
+import type {FakeRequest} from './testUtils/fakeYnab';
+
 import {API} from 'ynab';
 
 import {undoSyncLabelsToYnab} from './Sync';
@@ -9,6 +12,21 @@ import {
 } from './testUtils/labelTestUtils';
 
 const ynabAPI = new API('not-a-real-token');
+
+/** Undo one of the updates, the way the page does. The last one by default. */
+async function undo(
+  updates: UpdateLogChunkV1[],
+  updateLogChunk = updates[updates.length - 1],
+): Promise<UpdateLogChunkV1> {
+  if (updateLogChunk == null) {
+    throw new Error('There is no update to undo');
+  }
+  return await undoSyncLabelsToYnab({
+    allUpdateLogChunks: updates,
+    updateLogChunk,
+    ynabAPI,
+  });
+}
 
 /**
  * Sync, undo, and compare with the start. This is the most important property
@@ -22,7 +40,7 @@ describe('sync and undo', () => {
     const syncLog = await fetchMatchAndSync(ynabAPI, [makeLabel()]);
     expect(ynab.getTransactions()[0]?.memo).toBe('my own note ✳️ Garden hose');
 
-    await undoSyncLabelsToYnab({updateLogChunk: syncLog, ynabAPI});
+    await undo([syncLog]);
     expect(ynab.getTransactions()).toEqual(before);
   });
 
@@ -31,7 +49,7 @@ describe('sync and undo', () => {
     const before = structuredClone(ynab.getTransactions());
 
     const syncLog = await fetchMatchAndSync(ynabAPI, [makeLabel()]);
-    await undoSyncLabelsToYnab({updateLogChunk: syncLog, ynabAPI});
+    await undo([syncLog]);
 
     expect(ynab.getTransactions()).toEqual(before);
   });
@@ -43,7 +61,7 @@ describe('sync and undo', () => {
     const syncLog = await fetchMatchAndSync(ynabAPI, [makeLabel()]);
     expect(ynab.getTransactions()[0]?.memo).toBe('✳️ Garden hose');
 
-    await undoSyncLabelsToYnab({updateLogChunk: syncLog, ynabAPI});
+    await undo([syncLog]);
     expect(ynab.getTransactions()).toEqual(before);
   });
 
@@ -55,7 +73,7 @@ describe('sync and undo', () => {
       ynab.getTransactions()[0]?.subtransactions.map((line) => line.amount),
     ).toEqual([-15000, -10000]);
 
-    await undoSyncLabelsToYnab({updateLogChunk: syncLog, ynabAPI});
+    await undo([syncLog]);
     const after = ynab.getTransactions();
     expect(after).toHaveLength(1);
     expect(after[0]).toMatchObject({
@@ -64,6 +82,319 @@ describe('sync and undo', () => {
       memo: 'my own note',
       payee_name: 'Amazon',
       subtransactions: [],
+    });
+  });
+});
+
+describe('sync and undo of a split', () => {
+  const lines = [
+    {amount: -15000, memo: 'Groceries'},
+    {amount: -10000, memo: 'Household'},
+  ];
+
+  it('restores the category that the transaction had', async () => {
+    const ynab = installFakeYnab([
+      makeFakeTransaction({category_id: 'category-7'}),
+    ]);
+
+    const syncLog = await fetchMatchAndSync(ynabAPI, [makeSplitLabel()]);
+    expect(ynab.getTransactions()[0]?.category_id).not.toBe('category-7');
+
+    await undo([syncLog]);
+    expect(ynab.getTransactions()).toMatchObject([
+      {category_id: 'category-7', memo: null, subtransactions: []},
+    ]);
+  });
+
+  it('leaves the category out when there was none', async () => {
+    const ynab = installFakeYnab([makeFakeTransaction({category_id: null})]);
+    await undo([await fetchMatchAndSync(ynabAPI, [makeSplitLabel()])]);
+
+    const create = ynab.requests.find(({method}) => method === 'POST');
+    expect(create?.body?.transaction).not.toHaveProperty('category_id');
+    expect(ynab.getTransactions()[0]?.category_id).toBeNull();
+  });
+
+  it('keeps what was changed in YNAB after the sync', async () => {
+    const ynab = installFakeYnab([makeFakeTransaction()]);
+    const syncLog = await fetchMatchAndSync(ynabAPI, [makeSplitLabel()]);
+    ynab.updateTransaction('t1', {approved: true, flag_color: 'red'});
+
+    await undo([syncLog]);
+    expect(ynab.getTransactions()).toMatchObject([
+      {approved: true, flag_color: 'red', subtransactions: []},
+    ]);
+  });
+
+  it('can be undone, redone and undone again', async () => {
+    const ynab = installFakeYnab([
+      makeFakeTransaction({category_id: 'category-7', memo: 'my own note'}),
+    ]);
+    const updates = [await fetchMatchAndSync(ynabAPI, [makeSplitLabel()])];
+
+    updates.push(await undo(updates));
+    updates.push(await undo(updates));
+    expect(ynab.getTransactions()).toMatchObject([
+      {memo: 'my own note ✳️ Garden hose', subtransactions: lines},
+    ]);
+
+    updates.push(await undo(updates));
+    expect(ynab.getTransactions()).toMatchObject([
+      {category_id: 'category-7', memo: 'my own note', subtransactions: []},
+    ]);
+  });
+});
+
+describe('two syncs that changed the same transaction', () => {
+  it('can both be undone, the newest one first', async () => {
+    const ynab = installFakeYnab([makeFakeTransaction({memo: 'my own note'})]);
+    const first = await fetchMatchAndSync(ynabAPI, [makeLabel()]);
+    const second = await fetchMatchAndSync(ynabAPI, [makeSplitLabel()]);
+
+    // This replaces the transaction with a copy, which has another id
+    const undoOfSecond = await undo([first, second]);
+    expect(ynab.getTransactions()).toMatchObject([
+      {
+        id: 'created-1',
+        memo: 'my own note ✳️ Garden hose',
+        subtransactions: [],
+      },
+    ]);
+
+    await undo([first, second, undoOfSecond], first);
+    expect(ynab.getTransactions()).toMatchObject([
+      {id: 'created-1', memo: 'my own note', subtransactions: []},
+    ]);
+  });
+});
+
+/**
+ * YNAB cannot join a split again, so the undo makes a copy and deletes the
+ * original. Whatever fails, no transaction may get lost, and a second attempt
+ * may not make a second copy.
+ */
+describe('undo of splits when something goes wrong', () => {
+  const amounts = [-25000, -30000, -35000];
+  const isCreate = ({method}: FakeRequest) => method === 'POST';
+  const isDelete = ({method}: FakeRequest) => method === 'DELETE';
+  const isReadOfOne = ({method, path}: FakeRequest) =>
+    method === 'GET' && /\/transactions\/[^/]+$/.test(path);
+
+  /** Three transactions, all split by one sync */
+  async function setUpThreeSplits() {
+    const ynab = installFakeYnab(
+      amounts.map((amount, i) =>
+        makeFakeTransaction({amount, id: `t${i + 1}`}),
+      ),
+    );
+    const syncLog = await fetchMatchAndSync(
+      ynabAPI,
+      amounts.map((amount) =>
+        makeSplitLabel({
+          amount: amount / 1000,
+          id: `order${amount}`,
+          subTransactions: [
+            {amount: amount + 5000, memo: 'Groceries'},
+            {amount: -5000, memo: 'Household'},
+          ],
+        }),
+      ),
+    );
+    const getAmounts = () =>
+      ynab
+        .getTransactions()
+        .map((t) => t.amount)
+        .sort((a, b) => b - a);
+    const getSplitCount = () =>
+      ynab.getTransactions().filter((t) => t.subtransactions.length > 0).length;
+
+    expect(getSplitCount()).toBe(3);
+    return {getAmounts, getSplitCount, syncLog, ynab};
+  }
+
+  const failures = [
+    ['refused', 400],
+    ['refused, limit used up', 429],
+    ['error in the server', 500],
+    ['no connection', 'network-error'],
+  ] as const;
+
+  describe.each([
+    ['read', isReadOfOne],
+    ['create', isCreate],
+  ] as const)('the %s fails', (_step, isStep) => {
+    it.each(failures)(
+      'keeps every transaction, and a second try completes the undo: %s',
+      async (_name, failure) => {
+        const {getAmounts, getSplitCount, syncLog, ynab} =
+          await setUpThreeSplits();
+
+        ynab.config.failWith = (request) => (isStep(request) ? failure : null);
+        const firstTry = await undo([syncLog]);
+        expect(getAmounts()).toEqual(amounts);
+        expect(getSplitCount()).toBe(3);
+        expect(firstTry.logs.some((log) => log.updateSucceeded)).toBe(false);
+
+        ynab.config.failWith = undefined;
+        await undo([syncLog, firstTry], syncLog);
+        expect(getAmounts()).toEqual(amounts);
+        expect(getSplitCount()).toBe(0);
+      },
+    );
+  });
+
+  it.each([429, 500, 'network-error'] as const)(
+    'stops after an error in the middle, and a second try does only the rest: %s',
+    async (failure) => {
+      const {getAmounts, getSplitCount, syncLog, ynab} =
+        await setUpThreeSplits();
+
+      // The number of requests left is not known, so the undo cannot plan for it
+      ynab.config.rateLimitHeader = null;
+      let createCount = 0;
+      ynab.config.failWith = (request) =>
+        isCreate(request) && ++createCount >= 2 ? failure : null;
+      const firstTry = await undo([syncLog]);
+      expect(firstTry.logs.map((log) => log.updateSucceeded)).toEqual([
+        true,
+        false,
+      ]);
+      expect(firstTry.stoppedEarlyReason).toContain('Press Undo again');
+      expect(getAmounts()).toEqual(amounts);
+      expect(getSplitCount()).toBe(2);
+
+      ynab.config.failWith = undefined;
+      const secondTry = await undo([syncLog, firstTry], syncLog);
+      expect(secondTry.logs.map((log) => log.updateSucceeded)).toEqual([
+        true,
+        true,
+      ]);
+      expect(getAmounts()).toEqual(amounts);
+      expect(getSplitCount()).toBe(0);
+    },
+  );
+
+  it('goes on with the others when YNAB refuses one of them', async () => {
+    const {getAmounts, getSplitCount, syncLog, ynab} = await setUpThreeSplits();
+    ynab.config.failWith = ({body, method}) =>
+      method === 'POST' && body?.transaction?.amount === -25000 ? 400 : null;
+
+    const undoLog = await undo([syncLog]);
+    expect(undoLog.logs.map((log) => log.updateSucceeded)).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    expect(undoLog.logs[0]?.undoFailure).toBe('nothing-changed');
+    expect(getAmounts()).toEqual(amounts);
+    expect(getSplitCount()).toBe(1);
+  });
+
+  it('does as many as the request limit allows, and the rest later', async () => {
+    const {getAmounts, getSplitCount, syncLog, ynab} = await setUpThreeSplits();
+
+    // 5 left: enough for one split (3 requests), not for two
+    ynab.config.rateLimitHeader = '195/200';
+    const firstTry = await undo([syncLog]);
+    expect(firstTry.stoppedEarlyReason).toContain('in an hour');
+    expect(getSplitCount()).toBe(2);
+
+    ynab.config.rateLimitHeader = '1/200';
+    await undo([syncLog, firstTry], syncLog);
+    expect(getAmounts()).toEqual(amounts);
+    expect(getSplitCount()).toBe(0);
+  });
+
+  describe('the answer to the create is lost', () => {
+    async function setUpLostAnswer() {
+      const setup = await setUpThreeSplits();
+      setup.ynab.config.failWith = (request) =>
+        isCreate(request) ? 'answer-lost' : null;
+      const firstTry = await undo([setup.syncLog]);
+      setup.ynab.config.failWith = undefined;
+
+      // The copy of the first one was made, and nothing was deleted
+      expect(firstTry.logs).toHaveLength(1);
+      expect(firstTry.logs[0]?.undoFailure).toBe('copy-may-exist');
+      expect(setup.getAmounts()).toEqual([-25000, ...amounts]);
+      return {...setup, firstTry};
+    }
+
+    it('makes no second copy while the first one is there', async () => {
+      const {firstTry, getAmounts, getSplitCount, syncLog} =
+        await setUpLostAnswer();
+
+      const secondTry = await undo([syncLog, firstTry], syncLog);
+      expect(secondTry.logs.map((log) => log.undoFailure)).toEqual([
+        'copy-may-exist',
+        undefined,
+        undefined,
+      ]);
+      expect(getAmounts()).toEqual([-25000, ...amounts]);
+      expect(getSplitCount()).toBe(1);
+    });
+
+    it('is done when the split was deleted by hand', async () => {
+      const {firstTry, getAmounts, getSplitCount, syncLog, ynab} =
+        await setUpLostAnswer();
+      ynab.updateTransaction('t1', {deleted: true});
+
+      const secondTry = await undo([syncLog, firstTry], syncLog);
+      expect(secondTry.logs[0]?.undoFailure).toBe('original-gone');
+      expect(getAmounts()).toEqual(amounts);
+      expect(getSplitCount()).toBe(0);
+      await expect(
+        undo([syncLog, firstTry, secondTry], syncLog),
+      ).rejects.toThrow('nothing left to undo');
+    });
+  });
+
+  describe('the delete fails', () => {
+    async function setUpFailedDelete() {
+      const setup = await setUpThreeSplits();
+      setup.ynab.config.failWith = (request) =>
+        isDelete(request) ? 500 : null;
+      const firstTry = await undo([setup.syncLog]);
+      setup.ynab.config.failWith = undefined;
+
+      expect(firstTry.logs).toHaveLength(1);
+      expect(firstTry.logs[0]).toMatchObject({
+        previousTransactionDetail: {id: 't1'},
+        transactionID: 'created-1',
+        undoFailure: 'original-not-deleted',
+        updateSucceeded: false,
+      });
+      expect(setup.getAmounts()).toEqual([-25000, ...amounts]);
+      return {...setup, firstTry};
+    }
+
+    it('deletes only the split on a second try', async () => {
+      const {firstTry, getAmounts, getSplitCount, syncLog} =
+        await setUpFailedDelete();
+      await undo([syncLog, firstTry], syncLog);
+      expect(getAmounts()).toEqual(amounts);
+      expect(getSplitCount()).toBe(0);
+    });
+
+    it('makes a new copy when the first one was deleted by hand', async () => {
+      const {firstTry, getAmounts, getSplitCount, syncLog, ynab} =
+        await setUpFailedDelete();
+      ynab.updateTransaction('created-1', {deleted: true});
+
+      await undo([syncLog, firstTry], syncLog);
+      expect(getAmounts()).toEqual(amounts);
+      expect(getSplitCount()).toBe(0);
+    });
+
+    it('is fine with a split that somebody else deleted meanwhile', async () => {
+      const {firstTry, getAmounts, getSplitCount, syncLog, ynab} =
+        await setUpFailedDelete();
+      ynab.updateTransaction('t1', {deleted: true});
+
+      const secondTry = await undo([syncLog, firstTry], syncLog);
+      expect(secondTry.logs.every((log) => log.updateSucceeded)).toBe(true);
+      expect(getAmounts()).toEqual(amounts);
+      expect(getSplitCount()).toBe(0);
     });
   });
 });
@@ -84,10 +415,7 @@ describe('undo when the number of requests left at YNAB is not known', () => {
       const before = structuredClone(ynab.getTransactions());
 
       const syncLog = await fetchMatchAndSync(ynabAPI, [makeLabel()]);
-      const undoLog = await undoSyncLabelsToYnab({
-        updateLogChunk: syncLog,
-        ynabAPI,
-      });
+      const undoLog = await undo([syncLog]);
 
       expect(undoLog.logs.map((log) => log.updateSucceeded)).toEqual([true]);
       expect(ynab.getTransactions()).toEqual(before);
@@ -102,9 +430,7 @@ describe('undo when too few requests are left at YNAB', () => {
     const afterSync = structuredClone(ynab.getTransactions());
 
     ynab.config.rateLimitHeader = '200/200';
-    await expect(
-      undoSyncLabelsToYnab({updateLogChunk: syncLog, ynabAPI}),
-    ).rejects.toThrow('Try again in an hour');
+    await expect(undo([syncLog])).rejects.toThrow('Try again in an hour');
     expect(ynab.getTransactions()).toEqual(afterSync);
   });
 });

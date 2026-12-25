@@ -54,6 +54,7 @@ import {
   convertParsedLabelsToStandardTransaction,
   convertYnabTransactionToStandardTransactionWithLabelElements,
 } from './Converters';
+import createExclusiveRunner from './createExclusiveRunner';
 import {getDateTimeString, getTimePrettyString} from './DateUtils';
 import FinalizedMatchesDataGrid from './FinalizedMatchesDataGrid';
 import {getIsDevMode} from './Flags';
@@ -70,7 +71,11 @@ import {
   resolveBestMatchForLabels,
 } from './Matching';
 import NewTransactionDataGrid from './NewTransactionDataGrid';
-import {syncLabelsToYnab, YNAB_MAX_MEMO_LENGTH} from './Sync';
+import {
+  syncLabelsToYnab,
+  undoSyncLabelsToYnab,
+  YNAB_MAX_MEMO_LENGTH,
+} from './Sync';
 import TransactionDataGrid from './TransactionDataGrid';
 import UpdateLogList from './UpdateLogList';
 import {downloadAllBudgetData} from './YNABExport';
@@ -81,8 +86,8 @@ import {
   getYNABApi,
   getYNABErrorHandler,
   getYNABErrorMessage,
-  isRefusedByYNAB,
   isYNABAuthError,
+  mayHaveBeenSaved,
 } from './YnabHelpers';
 
 const UNDERSCORE_STRING = '__';
@@ -151,17 +156,12 @@ function App() {
       onYNABError(
         title,
         error,
-        isRefusedByYNAB(error)
-          ? ''
-          : 'Look in YNAB whether anything was changed before you try again.',
+        mayHaveBeenSaved(error)
+          ? 'Look in YNAB whether anything was changed before you try again.'
+          : '',
       );
     },
     [onYNABError],
-  );
-
-  const onUndoError = useCallback(
-    (error: unknown) => onYNABWriteError('The undo failed', error),
-    [onYNABWriteError],
   );
 
   // Attempt to get the YNAB token
@@ -196,6 +196,12 @@ function App() {
     useState<boolean>(false);
   const [isYNABSyncInProgress, setIsYNABSyncInProgress] =
     useState<boolean>(false);
+  const [updateIDBeingUndone, setUpdateIDBeingUndone] = useState<string | null>(
+    null,
+  );
+  // A sync and an undo must never run at the same time, and neither may run twice
+  const [runWriteExclusively] = useState(createExclusiveRunner);
+  const isWriteInProgress = isYNABSyncInProgress || updateIDBeingUndone != null;
 
   const [budgets, setBudgets] = useState<ynab.BudgetSummary[] | null>(null);
   const [selectedBudgetID, setSelectedBudgetID] = useState<string | null>(null);
@@ -440,6 +446,66 @@ function App() {
     // TODO: Use history api
     window.location.replace(uri);
   }, []);
+
+  const onSync = () =>
+    runWriteExclusively(async () => {
+      if (
+        ynabApi == null ||
+        selectedBudgetID == null ||
+        selectedAccountID == null
+      ) {
+        console.error('[Sync labels] No connection, budget or account');
+        return;
+      }
+      setIsYNABSyncInProgress(true);
+      setErrorToShow(null);
+      try {
+        const updateLogs = await syncLabelsToYnab({
+          accountID: selectedAccountID,
+          budgetID: selectedBudgetID,
+          finalizedMatches: finalizedMatches,
+          ynabAPI: ynabApi,
+        });
+        setUpdateLogsList((prev) => [...prev, updateLogs]);
+      } catch (error: unknown) {
+        console.error('📡❌ Error syncing labels to YNAB.', error);
+        onYNABWriteError('The sync failed', error);
+      } finally {
+        setIsYNABSyncInProgress(false);
+      }
+    });
+
+  const onUndo = (updateLogChunk: UpdateLogChunkV1) =>
+    runWriteExclusively(async () => {
+      if (ynabApi == null) {
+        console.error('📡❌ ynabApi is nullish. Unable to undo.');
+        return;
+      }
+      setUpdateIDBeingUndone(updateLogChunk.updateID);
+      setErrorToShow(null);
+      try {
+        const undoLogs = await undoSyncLabelsToYnab({
+          allUpdateLogChunks: updateLogsList,
+          updateLogChunk,
+          ynabAPI: ynabApi,
+        });
+        setUpdateLogsList((prev) => [...prev, undoLogs]);
+
+        const failedLog = undoLogs.logs.find((log) => log.error != null);
+        if (failedLog != null) {
+          onYNABError(
+            'The undo is not complete',
+            failedLog.error,
+            'The list of updates says what to do.',
+          );
+        }
+      } catch (error: unknown) {
+        console.error('📡❌ Error undoing the YNAB label sync.', error);
+        onYNABWriteError('The undo failed', error);
+      } finally {
+        setUpdateIDBeingUndone(null);
+      }
+    });
 
   const cardStyle = useMemo(() => ({width: '100%'}), []);
 
@@ -846,51 +912,9 @@ function App() {
                                 successfulMatchesCount === 0 ||
                                 selectedAccountID == null ||
                                 selectedBudgetID == null ||
-                                isYNABSyncInProgress
+                                isWriteInProgress
                               }
-                              onClick={() => {
-                                if (ynabApi == null) {
-                                  console.error(
-                                    '[Sync labels] YNAB API not available',
-                                  );
-                                  return;
-                                }
-                                if (selectedBudgetID == null) {
-                                  console.error(
-                                    '[Sync labels] No budget selected',
-                                  );
-                                  return;
-                                }
-                                if (selectedAccountID == null) {
-                                  console.error(
-                                    '[Sync labels] No account selected',
-                                  );
-                                  return;
-                                }
-                                setIsYNABSyncInProgress(true);
-                                setErrorToShow(null);
-                                syncLabelsToYnab({
-                                  accountID: selectedAccountID,
-                                  budgetID: selectedBudgetID,
-                                  finalizedMatches: finalizedMatches,
-                                  ynabAPI: ynabApi,
-                                })
-                                  .then((updateLogs) => {
-                                    setUpdateLogsList((prev) => [
-                                      ...prev,
-                                      updateLogs,
-                                    ]);
-                                    setIsYNABSyncInProgress(false);
-                                  })
-                                  .catch((error) => {
-                                    console.error(
-                                      '📡❌ Error syncing labels to YNAB.',
-                                      error,
-                                    );
-                                    setIsYNABSyncInProgress(false);
-                                    onYNABWriteError('The sync failed', error);
-                                  });
-                              }}
+                              onClick={onSync}
                               startDecorator={
                                 isYNABSyncInProgress ? (
                                   <CircularProgress variant="solid" />
@@ -1011,12 +1035,10 @@ function App() {
                           Updates
                         </Typography>
                         <UpdateLogList
-                          onNewUpdateLogs={(newLog) =>
-                            setUpdateLogsList((prev) => [...prev, newLog])
-                          }
-                          onUndoError={onUndoError}
+                          canUndoNow={ynabApi != null && !isWriteInProgress}
+                          onUndo={onUndo}
                           updateChunks={updateLogsList}
-                          ynabApi={ynabApi}
+                          updateIDBeingUndone={updateIDBeingUndone}
                         />
                       </Box>
                     )}

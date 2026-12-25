@@ -152,13 +152,32 @@ export function isYNABAuthError(error: unknown): boolean {
   return getYNABErrorDetail(error)?.id === '401';
 }
 
-/**
- * True when YNAB answered that it did not do what was asked. When this is
- * false (no answer, an answer that cannot be read, or an error in YNAB's
- * server) a change may have been saved all the same.
- */
+/** True when YNAB answered that it did not do what was asked */
 export function isRefusedByYNAB(error: unknown): boolean {
   return getYNABErrorDetail(error)?.id.startsWith('4') ?? false;
+}
+
+export function isNotFoundByYNAB(error: unknown): boolean {
+  return getYNABErrorDetail(error)?.id.startsWith('404') ?? false;
+}
+
+/** True when YNAB refused this one change, and may well accept the next one */
+export function isRefusedForThisTransaction(error: unknown): boolean {
+  const id = getYNABErrorDetail(error)?.id;
+  return isRefusedByYNAB(error) && id !== '401' && id !== '429';
+}
+
+function isErrorOfThisApp(error: unknown): error is Error {
+  return (
+    error instanceof Error &&
+    // The library throws these when there was no answer, or one that is not JSON
+    !['FetchError', 'SyntaxError', 'TypeError'].includes(error.name)
+  );
+}
+
+/** True when a change was sent, and it is not known whether YNAB saved it */
+export function mayHaveBeenSaved(error: unknown): boolean {
+  return !isRefusedByYNAB(error) && !isErrorOfThisApp(error);
 }
 
 /** An explanation that can be shown to the user */
@@ -176,11 +195,7 @@ export function getYNABErrorMessage(error: unknown): string {
     }
   }
 
-  if (
-    error instanceof Error &&
-    // The library throws these when there was no answer, or one that is not JSON
-    !['FetchError', 'SyntaxError', 'TypeError'].includes(error.name)
-  ) {
+  if (isErrorOfThisApp(error)) {
     return error.message;
   }
 

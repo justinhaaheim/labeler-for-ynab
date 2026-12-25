@@ -1,4 +1,4 @@
-import type * as ynab from 'ynab';
+import type {UpdateLogChunkV1} from './Sync';
 
 import Button from '@mui/joy/Button';
 import List from '@mui/joy/List';
@@ -10,25 +10,32 @@ import Typography from '@mui/joy/Typography';
 import React from 'react';
 
 import {getPrettyDateTimeStringWithSeconds} from './DateUtils';
+import isNonNullable from './isNonNullable';
+import {UPDATE_TYPE_PRETTY_STRING} from './Sync';
 import {
-  undoSyncLabelsToYnab,
-  UPDATE_TYPE_PRETTY_STRING,
-  type UpdateLogChunkV1,
-} from './Sync';
+  didSplitTransactions,
+  getLogsLeftToUndo,
+  getUndoableUpdateIDs,
+  getUndoFailureMessage,
+} from './UndoState';
 
 type Props = {
-  onNewUpdateLogs: (updateLogs: UpdateLogChunkV1) => void;
-  onUndoError: (error: unknown) => void;
+  /** False while something is being written to YNAB, and when there is no connection */
+  canUndoNow: boolean;
+  onUndo: (chunk: UpdateLogChunkV1) => void;
   updateChunks: UpdateLogChunkV1[];
-  ynabApi: ynab.API | null;
+  /** The update that is being undone right now */
+  updateIDBeingUndone: string | null;
 };
 
 export default function UpdateLogList({
-  onNewUpdateLogs,
+  canUndoNow,
+  onUndo,
   updateChunks,
-  onUndoError,
-  ynabApi,
+  updateIDBeingUndone,
 }: Props) {
+  const undoableUpdateIDs = getUndoableUpdateIDs(updateChunks);
+
   return (
     <List>
       {updateChunks.map((chunk, i) => {
@@ -36,26 +43,19 @@ export default function UpdateLogList({
           (log) => log.updateSucceeded,
         ).length;
 
-        const onClick = () => {
-          if (ynabApi == null) {
-            console.error(
-              '📡❌ [UpdateLogList] ynabApi is nullish. Unable to undo logs.',
-            );
-            return;
-          }
+        const leftToUndoCount = getLogsLeftToUndo(chunk, updateChunks).length;
+        const isPartlyUndone =
+          leftToUndoCount > 0 && leftToUndoCount < succeededCount;
 
-          undoSyncLabelsToYnab({
-            updateLogChunk: chunk,
-            ynabAPI: ynabApi,
-          })
-            .then((undoUpdateLogs) => {
-              onNewUpdateLogs(undoUpdateLogs);
-            })
-            .catch((error) => {
-              console.error('📡❌ Error undoing the YNAB label sync.', error);
-              onUndoError(error);
-            });
-        };
+        const messages = [
+          ...chunk.logs.map(getUndoFailureMessage),
+          chunk.stoppedEarlyReason,
+          didSplitTransactions(chunk)
+            ? chunk.revertSourceInfo == null
+              ? 'To undo a split, the transaction is replaced with a copy that has no import number from your bank.'
+              : 'The new copies have no import number from your bank. If the same amount is imported within 10 days, check that YNAB did not merge the two.'
+            : null,
+        ].filter(isNonNullable);
 
         return (
           <React.Fragment key={chunk.updateID}>
@@ -73,6 +73,16 @@ export default function UpdateLogList({
 
                 <Typography level="body-sm">{`${succeededCount} of ${chunk.logs.length} updates successful`}</Typography>
 
+                {isPartlyUndone && (
+                  <Typography level="body-sm">{`${leftToUndoCount} not undone yet`}</Typography>
+                )}
+
+                {messages.map((message) => (
+                  <Typography key={message} level="body-sm">
+                    {message}
+                  </Typography>
+                ))}
+
                 <Typography level="body-sm" noWrap>
                   {getPrettyDateTimeStringWithSeconds(
                     new Date(chunk.timestamp),
@@ -81,8 +91,11 @@ export default function UpdateLogList({
               </ListItemContent>
               <ListItemDecorator>
                 <Button
-                  disabled={ynabApi == null || i < updateChunks.length - 1}
-                  onClick={onClick}
+                  disabled={
+                    !canUndoNow || !undoableUpdateIDs.has(chunk.updateID)
+                  }
+                  loading={chunk.updateID === updateIDBeingUndone}
+                  onClick={() => onUndo(chunk)}
                   size="sm">
                   Undo
                 </Button>
