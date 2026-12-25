@@ -116,6 +116,8 @@ export function getParsedLabelsFromFile(fileText: string): ParsedLabelsTyped {
 export function getParsedLabelsFromCsv(csvText: string): ParsedLabelsTyped {
   const parseResult = Papa.parse<{[key: string]: string}>(csvText, {
     header: true,
+    // Many editors end a file with a newline
+    skipEmptyLines: true,
     transformHeader: transformHeaderToStandardFormat,
   });
 

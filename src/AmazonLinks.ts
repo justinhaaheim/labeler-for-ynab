@@ -48,6 +48,14 @@ export function shortenAmazonOrderURL(urlString: string): string {
   return newUrl.toString();
 }
 
+function isValidURL(urlString: string): boolean {
+  try {
+    return Boolean(new URL(urlString));
+  } catch {
+    return false;
+  }
+}
+
 type GetAmazonURLElementsProps = {
   config: ConverterOptionsConfig;
   items: string;
@@ -59,13 +67,20 @@ export function getAmazonOrderLabelElements({
   items: itemsRaw,
   config,
 }: GetAmazonURLElementsProps): LabelElement[] {
-  if (config.includeLinks === false) {
-    return [];
-  }
-
   // The items list often/always contains a trailing semicolon. Let's remove that.
   // We also need to trim the string as there is sometimes whitespace at the end
   const items = itemsRaw.trim().replace(/;$/, '');
+
+  // A row without a usable link still has items to show
+  if (!config.includeLinks || !isValidURL(url)) {
+    return [
+      {
+        flexShrink: 1,
+        onOverflow: ON_TRUNCATE_TYPES.truncate,
+        value: items,
+      },
+    ];
+  }
 
   const orderURLMaybeShortened = config.shortenLinks
     ? shortenAmazonOrderURL(url)
