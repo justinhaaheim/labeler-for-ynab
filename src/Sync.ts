@@ -107,6 +107,18 @@ function getActualChangesFromSaveTransaction(
   };
 }
 
+/**
+ * The YNAB library turns "no value" (null) into undefined, and a key that is
+ * undefined is left out of the request, so YNAB would keep the value that the
+ * sync wrote. Null has to be sent to clear it.
+ */
+function getValueToRestore(
+  log: UpdateLogEntryInProgressV1,
+  key: keyof SaveTransactionWithIdOrImportId,
+) {
+  return log.previousTransactionDetail[key] ?? null;
+}
+
 function isFinalizedUpdateLog(
   log: UpdateLogEntryInProgressV1,
 ): log is UpdateLogEntryV1 {
@@ -356,7 +368,7 @@ async function undoSyncStepViaDeleteAndRecreate({
         (acc, currentKey) => ({
           ...acc,
           // Get the value from the previous transaction detail so we know what to change it back to
-          [currentKey]: log.previousTransactionDetail[currentKey],
+          [currentKey]: getValueToRestore(log, currentKey),
         }),
         {},
       );
@@ -516,7 +528,7 @@ export async function undoSyncLabelsToYnab({
           (acc, currentKey) => ({
             ...acc,
             // Get the value from the previous transaction detail so we know what to change it back to
-            [currentKey]: log.previousTransactionDetail[currentKey],
+            [currentKey]: getValueToRestore(log, currentKey),
           }),
           {},
         );

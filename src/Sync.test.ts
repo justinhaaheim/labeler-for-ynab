@@ -36,6 +36,17 @@ describe('sync and undo', () => {
     expect(ynab.getTransactions()).toEqual(before);
   });
 
+  it('takes the label out again when there was no memo at all', async () => {
+    const ynab = installFakeYnab([makeFakeTransaction({memo: null})]);
+    const before = structuredClone(ynab.getTransactions());
+
+    const syncLog = await fetchMatchAndSync(ynabAPI, [makeLabel()]);
+    expect(ynab.getTransactions()[0]?.memo).toBe('✳️ Garden hose');
+
+    await undoSyncLabelsToYnab({updateLogChunk: syncLog, ynabAPI});
+    expect(ynab.getTransactions()).toEqual(before);
+  });
+
   it('splits a transaction and joins it again', async () => {
     const ynab = installFakeYnab([makeFakeTransaction({memo: 'my own note'})]);
 
