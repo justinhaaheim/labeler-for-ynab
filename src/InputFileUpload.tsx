@@ -14,13 +14,10 @@ import Input from '@mui/joy/Input';
 import Stack from '@mui/joy/Stack';
 import SvgIcon from '@mui/joy/SvgIcon';
 import Typography from '@mui/joy/Typography';
-import _ from 'lodash';
-import {useEffect, useMemo, useState} from 'react';
+import {useState} from 'react';
 
 import FileUpload from './FileUpload';
 import {getParsedLabelsFromFile} from './LabelParser';
-
-const LABEL_PREFIX_CHANGE_DEBOUNCE_WAIT_MS = 500;
 
 const VisuallyHiddenInput = styled('input')`
   clip: rect(0 0 0 0);
@@ -39,7 +36,8 @@ type Props = {
   children?: React.ReactNode;
   labelCount: number | null;
   onLabelPrefixChange: (prefix: string) => void;
-  onNewLabelData: (labels: ParsedLabelsTyped) => void;
+  /** Null when there is no file, or none that can be read */
+  onNewLabelData: (labels: ParsedLabelsTyped | null) => void;
 };
 
 export default function InputFileUpload({
@@ -53,20 +51,16 @@ export default function InputFileUpload({
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [labelData, setLabelData] = useState<ParsedLabelsTyped | null>(null);
   const [labelPrefix, setLabelPrefix] = useState<string>('');
+  const [fileError, setFileError] = useState<string | null>(null);
 
-  const onLabelPrefixChangeDebounced = useMemo(() => {
-    return _.debounce(
-      onLabelPrefixChange,
-      LABEL_PREFIX_CHANGE_DEBOUNCE_WAIT_MS,
-    );
-  }, [onLabelPrefixChange]);
-
-  useEffect(() => {
-    return () => {
-      // Prevent the debounced function from being called after the component unmounts
-      onLabelPrefixChangeDebounced.cancel();
-    };
-  }, [onLabelPrefixChangeDebounced]);
+  // The labels of the file before must not stay ready to sync
+  const removeFile = () => {
+    setFile(null);
+    setFileError(null);
+    setLabelData(null);
+    onNewLabelData(null);
+    setUploadProgress(0);
+  };
 
   return (
     <Card sx={cardStyle}>
@@ -82,11 +76,7 @@ export default function InputFileUpload({
         <Button
           color="neutral"
           component="label"
-          onClick={() => {
-            setFile(null);
-            setLabelData(null);
-            setUploadProgress(0);
-          }}
+          onClick={removeFile}
           role={undefined}
           startDecorator={
             <SvgIcon>
@@ -121,6 +111,7 @@ export default function InputFileUpload({
                 return;
               }
 
+              removeFile();
               setFile(f);
               setUploadProgress(80);
 
@@ -139,10 +130,17 @@ export default function InputFileUpload({
                     );
                   }
 
-                  const newParsedLabels = getParsedLabelsFromFile(fileText);
-                  setLabelData(newParsedLabels);
-                  onNewLabelData(newParsedLabels);
-                  setUploadProgress(100);
+                  try {
+                    const newParsedLabels = getParsedLabelsFromFile(fileText);
+                    setLabelData(newParsedLabels);
+                    onNewLabelData(newParsedLabels);
+                    setUploadProgress(100);
+                  } catch (error: unknown) {
+                    console.error('The file could not be read', error);
+                    setFileError(
+                      error instanceof Error ? error.message : String(error),
+                    );
+                  }
                 },
                 false,
               );
@@ -165,9 +163,16 @@ export default function InputFileUpload({
             importRowsCount={labelData?.stats.rowsParsed ?? null}
             importType={labelData?._type ?? null}
             labelCount={labelCount}
+            onRemove={removeFile}
             progress={uploadProgress}
             sx={{maxWidth: '35em'}}
           />
+        )}
+
+        {fileError != null && (
+          <Typography color="danger" level="body-sm" role="alert">
+            {`No labels were loaded from this file. ${fileError}`}
+          </Typography>
         )}
 
         <Box>
@@ -176,7 +181,7 @@ export default function InputFileUpload({
             <Input
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                 setLabelPrefix(e.target.value);
-                onLabelPrefixChangeDebounced(e.target.value);
+                onLabelPrefixChange(e.target.value);
               }}
               placeholder="Prefix"
               value={labelPrefix}

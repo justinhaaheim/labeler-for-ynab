@@ -22,6 +22,7 @@ type Props = CardProps & {
   importRowsCount: number | null;
   importType: ParsedLabelFormatTypes | null;
   labelCount: number | null;
+  onRemove: () => void;
   progress: number;
 };
 
@@ -33,6 +34,7 @@ export default function FileUpload({
   importType,
   importRowsCount,
   duplicateRowsRemoved,
+  onRemove,
   progress,
   sx,
   ...other
@@ -116,7 +118,9 @@ export default function FileUpload({
         </AspectRatio>
       ) : (
         <IconButton
+          aria-label="Remove the file"
           color="danger"
+          onClick={onRemove}
           size="sm"
           sx={{mr: -1, mt: -1}}
           variant="plain">

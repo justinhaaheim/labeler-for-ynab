@@ -55,6 +55,7 @@ import {getDateTimeString, getTimePrettyString} from './DateUtils';
 import FinalizedMatchesDataGrid from './FinalizedMatchesDataGrid';
 import {getIsDevMode} from './Flags';
 import {getBooleanParamFlag} from './getParamFlag';
+import getSinceDate from './getSinceDate';
 import initiateUserJSONDownload from './initiateUserJSONDownlaod';
 import InputFileUpload from './InputFileUpload';
 import {renderStandardTransactionFromLabelElements} from './LabelElements';
@@ -217,6 +218,11 @@ function App() {
     return null;
   }, [amazonConfig, labelData]);
 
+  const sinceDate = useMemo(
+    () => getSinceDate(labelsWithLabelElements ?? []),
+    [labelsWithLabelElements],
+  );
+
   const [labelSyncFilterConfig, setLabelSyncFilterConfig] =
     useState<LabelSyncFilterConfig>({
       omitAlreadyApproved: true,
@@ -341,6 +347,7 @@ function App() {
             await ynabApi.transactions.getTransactionsByAccount(
               selectedBudgetID,
               selectedAccountID,
+              sinceDate ?? undefined,
             );
           const transactions = transactionsResponse.data.transactions;
           console.debug(`${transactions.length} transactions fetched`);
@@ -365,7 +372,19 @@ function App() {
     return () => {
       isCurrent = false;
     };
-  }, [onYNABError, selectedAccountID, selectedBudgetID, transactions, ynabApi]);
+  }, [
+    onYNABError,
+    selectedAccountID,
+    selectedBudgetID,
+    sinceDate,
+    transactions,
+    ynabApi,
+  ]);
+
+  // Other labels can need older transactions
+  useEffect(() => {
+    setTransactions(null);
+  }, [sinceDate]);
 
   /////////////////////////////////////////////////
   // Functions
@@ -758,9 +777,9 @@ function App() {
                       </Typography>
                       <Typography level="body-sm">
                         This will update the relevant YNAB transactions with the
-                        labels you provided. Download your update logs after
-                        syncing to help debug any issue you may encounter, and
-                        to be able to undo the sync at a later time.
+                        labels you provided. You can undo it until you reload or
+                        leave this page. Download your update logs after syncing
+                        to keep a record of what was there before.
                       </Typography>
                     </Box>
                     <Divider />

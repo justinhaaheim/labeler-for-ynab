@@ -41,7 +41,7 @@ type TransactionDetailWithDateDiff = TransactionDetail & {
 };
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
-const MAXIMUM_MATCH_DISTANCE_MS = 10 * DAY_IN_MS;
+export const MAXIMUM_MATCH_DISTANCE_MS = 10 * DAY_IN_MS;
 
 /**
  * How a shop shows up in YNAB: as the payee, or in the text from the bank.
