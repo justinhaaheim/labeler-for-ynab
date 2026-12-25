@@ -67,6 +67,9 @@ describe('the shop of a label', () => {
       match(label, [otherShop, makeTransaction('t1', '2020-03-12')]).pairs,
     ).toEqual({A: 't1'});
     expect(match(label, [otherShop], old).pairs).toEqual({A: 'other'});
+    expect(match(label, [otherShop]).warnings).toEqual([
+      'No matching transaction found. There is one with this amount, but it is not from Amazon: Corner Cafe, 2020-03-10.',
+    ]);
   });
 
   it.each([
@@ -91,6 +94,27 @@ describe('the shop of a label', () => {
   });
 });
 
+describe('a label that has no fixed shop', () => {
+  const label = [makeLabelOf('A', '2020-03-10', 'Corner Cafe')];
+  const parking = makeTransaction('parking', '2020-03-10', {
+    approved: true,
+    payee_name: 'Parking',
+  });
+
+  it('prefers a transaction with its own payee', () => {
+    const cafe = makeTransaction('cafe', '2020-03-11', {
+      payee_name: 'Corner Cafe',
+    });
+    expect(
+      match(label, [parking, cafe], {omitAlreadyApproved: true}).pairs,
+    ).toEqual({A: 'cafe'});
+  });
+
+  it('takes another payee when there is none', () => {
+    expect(match(label, [parking]).pairs).toEqual({A: 'parking'});
+  });
+});
+
 describe('several labels with the same amount', () => {
   const first = makeLabelOf('first', '2020-03-08');
   const second = makeLabelOf('second', '2020-03-15');
@@ -101,6 +125,12 @@ describe('several labels with the same amount', () => {
     const expected = {first: null, second: 't2'};
     expect(match([first, second], charge).pairs).toEqual(expected);
     expect(match([second, first], charge).pairs).toEqual(expected);
+
+    // The two labels are too far apart to compete for it with the usual delay,
+    // but the first one could have had it, and has none
+    expect(match([first, second], charge).warnings).toContain(
+      'Another label with this amount has no transaction. Check that this is the right one of the two.',
+    );
 
     expect(match([first, second], charge, old).pairs).toEqual({
       first: 't2',

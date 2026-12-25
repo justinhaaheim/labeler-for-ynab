@@ -2,6 +2,7 @@ import type {StandardTransactionTypeWithLabelElements} from './LabelTypes';
 import type {
   LabelTransactionMatchFinalized,
   LabelTransactionMatchWithWarnings,
+  LabelWarning,
 } from './Matching';
 import type {TransactionDetail} from 'ynab';
 
@@ -11,6 +12,7 @@ import {
 } from './LabelElements';
 import {
   getMatchCandidatesForLabel,
+  hasFixedShop,
   isFromShopOfLabel,
   resolveBestMatchForLabels,
   resolveMatchesOldestLabelFirst,
@@ -78,12 +80,22 @@ export function matchLabels({
     ? transactions.filter((t) => getReasonToSkip(t, filterConfig) == null)
     : transactions;
 
-  const matchCandidates = labels.map((label) => ({
-    candidates: getMatchCandidatesForLabel(label, transactionsToMatch).filter(
-      (t) => useOldRules || isFromShopOfLabel(label, t),
-    ),
-    label,
-  }));
+  const matchCandidates = labels.map((label) => {
+    const allCandidates = getMatchCandidatesForLabel(
+      label,
+      transactionsToMatch,
+    );
+    const candidatesOfShop = allCandidates.filter((t) =>
+      isFromShopOfLabel(label, t),
+    );
+    const isAnyShopAllowed =
+      useOldRules || (!hasFixedShop(label) && candidatesOfShop.length === 0);
+    return {
+      candidates: isAnyShopAllowed ? allCandidates : candidatesOfShop,
+      label,
+      otherShopCandidate: isAnyShopAllowed ? null : allCandidates[0] ?? null,
+    };
+  });
 
   const matches = useOldRules
     ? resolveBestMatchForLabels(matchCandidates)
@@ -92,10 +104,24 @@ export function matchLabels({
   const matchesWithWarnings = matches.map(
     (match, i): LabelTransactionMatchWithWarnings => {
       const {transactionMatch} = match;
+      const candidates = matchCandidates[i]?.candidates ?? [];
       if (transactionMatch == null) {
+        const other =
+          candidates.length === 0
+            ? matchCandidates[i]?.otherShopCandidate
+            : null;
         return {
           ...match,
-          warnings: [{message: 'No matching transaction found.'}],
+          warnings: [
+            {
+              message:
+                other == null
+                  ? 'No matching transaction found.'
+                  : `No matching transaction found. There is one with this amount, but it is not from ${
+                      match.label.payee
+                    }: ${other.payee_name ?? 'no payee'}, ${other.date}.`,
+            },
+          ],
         };
       }
 
@@ -111,20 +137,33 @@ export function matchLabels({
         };
       }
 
-      const isAnotherOneAsGood = matchCandidates[i]?.candidates.some(
-        (t) => t.id !== transactionMatch.id && t.date === transactionMatch.date,
-      );
-      return {
-        ...match,
-        warnings: isAnotherOneAsGood
-          ? [
-              {
-                message:
-                  'There is another transaction with this amount on the same day. Check that they are not swapped.',
-              },
-            ]
-          : [],
-      };
+      const warnings: LabelWarning[] = [];
+      if (
+        candidates.some(
+          (t) =>
+            t.id !== transactionMatch.id && t.date === transactionMatch.date,
+        )
+      ) {
+        warnings.push({
+          message:
+            'There is another transaction with this amount on the same day. Check that they are not swapped.',
+        });
+      }
+      if (
+        matches.some(
+          (m, k) =>
+            m.transactionMatch == null &&
+            matchCandidates[k]?.candidates.some(
+              (t) => t.id === transactionMatch.id,
+            ),
+        )
+      ) {
+        warnings.push({
+          message:
+            'Another label with this amount has no transaction. Check that this is the right one of the two.',
+        });
+      }
+      return {...match, warnings};
     },
   );
 

@@ -64,11 +64,11 @@ export type UpdateMethod = 'delete-and-recreate' | 'update';
  * - copy-may-exist: the split is in YNAB, and YNAB did not say whether it made the copy
  * - original-not-deleted: both the split and its copy are in YNAB
  * - original-gone: the transaction was no longer in YNAB, so there is nothing to undo
- * - label-not-found: the memo was changed in YNAB, and the label is not in it any more
+ * - memo-left-as-it-is: the memo was changed in YNAB, so that the label cannot be taken out (or put back)
  */
 export type UndoFailure =
   | 'copy-may-exist'
-  | 'label-not-found'
+  | 'memo-left-as-it-is'
   | 'nothing-changed'
   | 'original-gone'
   | 'original-not-deleted';
@@ -78,6 +78,8 @@ export type UpdateLogEntryV1 = {
   label: LabelElement[] | null;
   /** With copy-may-exist: what looked like the copy before it was created, so is not it */
   lookalikeIDsBeforeCreate?: string[];
+  /** With copy-may-exist: the memo that the copy would have */
+  memoOfCopy?: string | null;
   newTransactionDetail: TransactionDetail | null;
   previousTransactionDetail: TransactionDetail;
   transactionID: string;
@@ -430,7 +432,7 @@ async function getTransactionIfPresent(
 function getLookalikeIDs(
   transactions: TransactionDetail[],
   original: TransactionDetail,
-  copy: {lineCount: number; memo: string | null},
+  copy: {lineCount: number; possibleMemos: Array<string | null>},
 ): string[] {
   return transactions
     .filter(
@@ -440,7 +442,7 @@ function getLookalikeIDs(
         t.amount === original.amount &&
         t.payee_id === original.payee_id &&
         t.import_id == null &&
-        (t.memo ?? '') === (copy.memo ?? '') &&
+        copy.possibleMemos.some((memo) => (t.memo ?? '') === (memo ?? '')) &&
         t.subtransactions.length === copy.lineCount,
     )
     .map((t) => t.id);
@@ -502,6 +504,7 @@ async function undoSyncStepViaDeleteAndRecreate({
     failure: {
       error: unknown;
       lookalikeIDsBeforeCreate?: string[];
+      memoOfCopy?: string | null;
       undoFailure: UndoFailure;
     } | null,
   ) => {
@@ -580,6 +583,7 @@ async function undoSyncStepViaDeleteAndRecreate({
     // Keep what was written into the memo since the sync
     const restored = restoreMemo({
       current: original.memo,
+      maxLength: YNAB_MAX_MEMO_LENGTH,
       previous: previousTransactionDetail.memo,
       written: log.newTransactionDetail?.memo,
     });
@@ -589,7 +593,14 @@ async function undoSyncStepViaDeleteAndRecreate({
     const lookalikeIDs = getLookalikeIDs(
       accountSnapshot.transactions,
       original,
-      {lineCount: previousTransactionDetail.subtransactions.length, memo},
+      {
+        lineCount: previousTransactionDetail.subtransactions.length,
+        // The memo can have changed since an earlier attempt
+        possibleMemos: [
+          memo,
+          ...attemptsWithoutAnswer.map((attempt) => attempt.memoOfCopy ?? null),
+        ],
+      },
     );
 
     if (mayCopyExist) {
@@ -670,6 +681,7 @@ async function undoSyncStepViaDeleteAndRecreate({
           : {
               error,
               lookalikeIDsBeforeCreate: lookalikeIDs,
+              memoOfCopy: memo,
               undoFailure: 'copy-may-exist',
             },
       );
@@ -749,6 +761,7 @@ export async function undoSyncLabelsToYnab({
   };
 
   const memoLogsThatFailed: UpdateLogEntryV1[] = [];
+  let extraRequests = 0;
 
   for (const log of memoLogsToUndo) {
     const writtenDetail = nullthrows(log.newTransactionDetail);
@@ -756,10 +769,13 @@ export async function undoSyncLabelsToYnab({
       log.transactionID,
       allUpdateLogChunks,
     );
-    const current =
-      accountSnapshot.transactions.find((t) => t.id === transactionID) ??
+    let current: TransactionDetail | null =
+      accountSnapshot.transactions.find((t) => t.id === transactionID) ?? null;
+    if (current == null) {
       // It can have another account or date by now
-      (await getTransactionIfPresent(ynabAPI, budgetID, transactionID));
+      current = await getTransactionIfPresent(ynabAPI, budgetID, transactionID);
+      extraRequests += 1;
+    }
 
     // Take out only the label, and keep what was written into the memo since
     const restored =
@@ -767,6 +783,7 @@ export async function undoSyncLabelsToYnab({
         ? null
         : restoreMemo({
             current: current.memo,
+            maxLength: YNAB_MAX_MEMO_LENGTH,
             previous: log.previousTransactionDetail.memo,
             written: writtenDetail.memo,
           });
@@ -777,14 +794,14 @@ export async function undoSyncLabelsToYnab({
         error: new Error(
           current == null
             ? 'The transaction is no longer in YNAB.'
-            : 'The label is not in the memo any more.',
+            : 'The memo was changed in YNAB, and was left as it is.',
         ),
         label: log.label,
         newTransactionDetail: null,
         previousTransactionDetail: writtenDetail,
         transactionID,
         transactionUpdatesApplied: null,
-        undoFailure: current == null ? 'original-gone' : 'label-not-found',
+        undoFailure: current == null ? 'original-gone' : 'memo-left-as-it-is',
         updateMethod: 'update',
         updateSucceeded: false,
       });
@@ -831,7 +848,7 @@ export async function undoSyncLabelsToYnab({
   let requestsLeft =
     remainingServerRequestsAtStart == null
       ? null
-      : remainingServerRequestsAtStart - requestsForMemos - 1;
+      : remainingServerRequestsAtStart - requestsForMemos - 1 - extraRequests;
   let stoppedEarlyReason: string | null = null;
 
   const getEarlierAttempts = (log: UpdateLogEntryV1) =>

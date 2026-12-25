@@ -58,14 +58,25 @@ export function isFromShopOfLabel(
   transaction: TransactionDetail,
 ): boolean {
   const pattern = SHOP_NAME_PATTERNS[label.payee];
-  return (
-    pattern == null ||
-    [
-      transaction.payee_name,
-      transaction.import_payee_name,
-      transaction.import_payee_name_original,
-    ].some((name) => name != null && pattern.test(name))
+  const payee = label.payee.trim().toLowerCase();
+  return [
+    transaction.payee_name,
+    transaction.import_payee_name,
+    transaction.import_payee_name_original,
+  ].some(
+    (name) =>
+      name != null &&
+      (pattern != null
+        ? pattern.test(name)
+        : payee.length > 0 && name.toLowerCase().includes(payee)),
   );
+}
+
+/** Labels from files of a shop have to stay with that shop. Others only prefer their payee. */
+export function hasFixedShop(
+  label: StandardTransactionTypeWithLabelElements,
+): boolean {
+  return SHOP_NAME_PATTERNS[label.payee] != null;
 }
 
 function getDaysAfter(date: string, earlierDate: string): number {

@@ -449,7 +449,8 @@ function App() {
             failedLog.error,
             'The list of updates says what to do.',
           );
-        } else {
+        }
+        if (undoLogs.logs.some((log) => log.updateSucceeded)) {
           setTransactions(null);
         }
       } catch (error: unknown) {

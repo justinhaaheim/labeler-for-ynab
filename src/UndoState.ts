@@ -31,7 +31,7 @@ export function getLogsLeftToUndo(
         (log) =>
           log.updateSucceeded ||
           log.undoFailure === 'original-gone' ||
-          log.undoFailure === 'label-not-found',
+          log.undoFailure === 'memo-left-as-it-is',
       )
       .map((log) => log.previousTransactionDetail.id),
   );
@@ -142,8 +142,8 @@ function getUndoFailureMessage(log: UpdateLogEntryV1): string | null {
       return `${name}: not undone. YNAB may have made a copy of it. If this transaction is in YNAB twice, delete the one with the split lines.`;
     case 'original-not-deleted':
       return `${name}: this transaction is in YNAB twice now, once with the split lines and once without. Press Undo again, or delete the one with the lines in YNAB.`;
-    case 'label-not-found':
-      return `${name}: the label is not in the memo any more, so the memo was left as it is.`;
+    case 'memo-left-as-it-is':
+      return `${name}: the memo was changed in YNAB, so it was left as it is.`;
     case 'original-gone':
       return `${name}: no longer in YNAB, so there was nothing to undo.`;
     default:

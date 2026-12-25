@@ -205,6 +205,13 @@ describe('writing a label into a memo', () => {
     });
   });
 
+  it('treats a memo of only spaces as empty', () => {
+    expect(render(' ')).toMatchObject({
+      isWritten: true,
+      memo: '✳️ Garden hose',
+    });
+  });
+
   it('shortens a long label', () => {
     const {isWritten, memo} = render(
       'n'.repeat(170),

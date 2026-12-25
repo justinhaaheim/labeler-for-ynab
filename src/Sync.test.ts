@@ -448,6 +448,15 @@ describe('undo of splits when something goes wrong', () => {
       expect(getSplitCount()).toBe(0);
     });
 
+    it('finds the first copy also after the memo of the split was changed', async () => {
+      const {firstTry, getAmounts, syncLog, ynab} = await setUpLostAnswer();
+      ynab.updateTransaction('t1', {memo: 'a gift ✳️ Garden hose'});
+
+      const secondTry = await undo([syncLog, firstTry], syncLog);
+      expect(secondTry.logs[2]?.undoFailure).toBe('copy-may-exist');
+      expect(getAmounts()).toEqual([-25000, ...amounts]);
+    });
+
     it('is done when the split was deleted by hand', async () => {
       const {firstTry, getAmounts, getSplitCount, syncLog, ynab} =
         await setUpLostAnswer();
@@ -569,6 +578,30 @@ describe('a file with an order whose transaction is already split', () => {
   });
 });
 
+describe('the request limit during an undo', () => {
+  it('counts the transactions that have to be looked up one by one', async () => {
+    const ynab = installFakeYnab([
+      makeFakeTransaction({amount: -30000, id: 'gone-1'}),
+      makeFakeTransaction({amount: -35000, id: 'gone-2'}),
+      makeFakeTransaction({id: 'split'}),
+    ]);
+    const syncLog = await fetchMatchAndSync(ynabAPI, [
+      makeLabel({amount: -30, id: 'order-1'}),
+      makeLabel({amount: -35, id: 'order-2'}),
+      makeSplitLabel(),
+    ]);
+    ynab.updateTransaction('gone-1', {deleted: true});
+    ynab.updateTransaction('gone-2', {deleted: true});
+
+    // 1 to read the account, 2 to look for the others, 1 for memos: 2 are left,
+    // and a split needs 3
+    ynab.config.rateLimitHeader = '194/200';
+    const undoLog = await undo([syncLog]);
+    expect(undoLog.stoppedEarlyReason).toContain('in an hour');
+    expect(ynab.requests.some(({method}) => method === 'POST')).toBe(false);
+  });
+});
+
 describe('changes in YNAB after the page read the transactions', () => {
   it.each([
     ['the memo', {memo: 'written on the phone'}],
@@ -647,7 +680,7 @@ describe('changes in YNAB after the page read the transactions', () => {
     ).toEqual([
       ['t3', undefined],
       ['t1', 'original-gone'],
-      ['t2', 'label-not-found'],
+      ['t2', 'memo-left-as-it-is'],
     ]);
     expect(ynab.getTransactions().map((t) => t.memo)).toEqual([
       'all new',

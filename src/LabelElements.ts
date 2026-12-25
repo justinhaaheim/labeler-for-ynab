@@ -359,7 +359,7 @@ export function renderFinalizedMatches({
       return skip('The transaction is already split.');
     }
 
-    const transactionMemo = transactionMatch.memo ?? '';
+    const transactionMemo = (transactionMatch.memo ?? '').trim();
     const newMemo = renderMemo(transactionMemo);
 
     // Never write the same label twice, whatever the filters say
@@ -369,7 +369,7 @@ export function renderFinalizedMatches({
     if (
       separatorPosition !== -1 &&
       renderMemo(transactionMemo.slice(0, separatorPosition)) ===
-        transactionMemo.trim()
+        transactionMemo
     ) {
       return skip('The transaction already has this label.');
     }
