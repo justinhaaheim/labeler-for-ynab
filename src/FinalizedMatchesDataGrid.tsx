@@ -123,7 +123,8 @@ const columns: Readonly<GridColumnDef[]> = [
     },
     getValue: (m) => m.warnings.join('; '),
     headerName: 'Warnings',
-    sx: {width: '14em'},
+    sx: {width: '20em'},
+    truncatable: false,
   },
 ] as const;
 
