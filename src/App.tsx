@@ -218,6 +218,14 @@ function App() {
     return null;
   }, [amazonConfig, labelData]);
 
+  // Show what is in YNAB now. The count also replaces a request that is still
+  // running, because it may have been answered before the last change.
+  const [transactionsReadCount, setTransactionsReadCount] = useState(0);
+  const readTransactionsAgain = () => {
+    setTransactions(null);
+    setTransactionsReadCount((prev) => prev + 1);
+  };
+
   const sinceDate = useMemo(
     () => getSinceDate(labelsWithLabelElements ?? []),
     [labelsWithLabelElements],
@@ -378,12 +386,15 @@ function App() {
     selectedBudgetID,
     sinceDate,
     transactions,
+    transactionsReadCount,
     ynabApi,
   ]);
 
   // Other labels can need older transactions
   useEffect(() => {
-    setTransactions(null);
+    if (sinceDate != null) {
+      setTransactions(null);
+    }
   }, [sinceDate]);
 
   /////////////////////////////////////////////////
@@ -435,8 +446,7 @@ function App() {
             title: 'Nothing was written',
           });
         }
-        // Read them again, so that the page shows what is in YNAB now
-        setTransactions(null);
+        readTransactionsAgain();
       } catch (error: unknown) {
         console.error('📡❌ Error syncing labels to YNAB.', error);
         onYNABWriteError('The sync failed', error);
@@ -470,7 +480,7 @@ function App() {
           );
         }
         if (undoLogs.logs.some((log) => log.updateSucceeded)) {
-          setTransactions(null);
+          readTransactionsAgain();
         }
       } catch (error: unknown) {
         console.error('📡❌ Error undoing the YNAB label sync.', error);

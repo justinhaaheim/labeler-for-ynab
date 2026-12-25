@@ -98,4 +98,11 @@ describe('labels from a Target file', () => {
       ['invoice-2', -25],
     ]);
   });
+
+  it.each([
+    ['a field is missing', '{"_createdTimestamp": 0}', '_params: Required'],
+    ['it was cut off', '{"_createdTimestamp": 0,', 'not complete'],
+  ])('says why a file is refused: %s', (_name, text, reason) => {
+    expect(() => getParsedLabelsFromFile(text)).toThrow(reason);
+  });
 });

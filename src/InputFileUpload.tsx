@@ -14,7 +14,7 @@ import Input from '@mui/joy/Input';
 import Stack from '@mui/joy/Stack';
 import SvgIcon from '@mui/joy/SvgIcon';
 import Typography from '@mui/joy/Typography';
-import {useState} from 'react';
+import {useRef, useState} from 'react';
 
 import FileUpload from './FileUpload';
 import {getParsedLabelsFromFile} from './LabelParser';
@@ -53,8 +53,12 @@ export default function InputFileUpload({
   const [labelPrefix, setLabelPrefix] = useState<string>('');
   const [fileError, setFileError] = useState<string | null>(null);
 
+  // Reading a large file can take longer than choosing another one
+  const chosenFileRef = useRef<File | null>(null);
+
   // The labels of the file before must not stay ready to sync
   const removeFile = () => {
+    chosenFileRef.current = null;
     setFile(null);
     setFileError(null);
     setLabelData(null);
@@ -112,6 +116,7 @@ export default function InputFileUpload({
               }
 
               removeFile();
+              chosenFileRef.current = f;
               setFile(f);
               setUploadProgress(80);
 
@@ -121,6 +126,9 @@ export default function InputFileUpload({
               reader.addEventListener(
                 'load',
                 () => {
+                  if (chosenFileRef.current !== f) {
+                    return;
+                  }
                   // this will then display a text file
                   const fileText = reader.result;
 

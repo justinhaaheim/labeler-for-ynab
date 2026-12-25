@@ -65,7 +65,7 @@ const YEAR_IN_MS = DAY_IN_MS * 365.25;
 // const PAST_DATE_DISTANCE_LIMIT = YEAR_IN_MS * 20;
 
 const MAX_DISTANCE_FROM_CLOSE_DATE = YEAR_IN_MS / 2;
-// Returns of holiday orders are accepted until the end of January, and the refund comes some days later
+// Counted from the last charge. Returns of holiday orders are accepted until the end of January, and the refund comes some days later
 const AMAZON_REFUND_WINDOW_MS = DAY_IN_MS * 120;
 
 function getDateDistance(d1: Date, d2: Date) {
@@ -313,7 +313,11 @@ export function getLabelsFromAmazonOrders(
           ],
           metaData: {
             dateRangeEnd: new Date(
-              parsedDate.getTime() + AMAZON_REFUND_WINDOW_MS,
+              // An order can be charged, and sent, long after its date
+              Math.max(
+                parsedDate.getTime(),
+                ...transactionData.map((t) => t.date.getTime()),
+              ) + AMAZON_REFUND_WINDOW_MS,
             ),
           },
           payee: AMAZON_PAYEE_NAME,

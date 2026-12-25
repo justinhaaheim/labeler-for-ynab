@@ -4,7 +4,7 @@ import Box from '@mui/joy/Box';
 import Sheet from '@mui/joy/Sheet';
 import Stack from '@mui/joy/Stack';
 import Table from '@mui/joy/Table';
-import {useState} from 'react';
+import {memo, useState} from 'react';
 
 import {getFormattedAmount} from './Currency';
 
@@ -136,7 +136,7 @@ const fieldGetterLookup = columns.reduce<Record<ColumnID, ValueGetter>>(
   {} as Record<ColumnID, ValueGetter>,
 );
 
-export default function FinalizedMatchesDataGrid({
+function FinalizedMatchesDataGrid({
   finalizedMatches,
   size = 'md',
 }: Props): React.ReactElement {
@@ -278,3 +278,7 @@ export default function FinalizedMatchesDataGrid({
     </Sheet>
   );
 }
+
+// The table can be long, and most changes on the page do not concern it
+const FinalizedMatchesDataGridMemoized = memo(FinalizedMatchesDataGrid);
+export default FinalizedMatchesDataGridMemoized;

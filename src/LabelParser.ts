@@ -94,23 +94,39 @@ export function isValidYnabCsvImport(
 }
 
 export function getParsedLabelsFromFile(fileText: string): ParsedLabelsTyped {
-  try {
-    const jsonOutput = JSON.parse(fileText);
-    const targetOutputData = CombinedOutputDataZod.parse(jsonOutput);
+  return /^\s*[[{]/.test(fileText)
+    ? getParsedLabelsFromJson(fileText)
+    : getParsedLabelsFromCsv(fileText);
+}
 
-    return {
-      _type: 'target',
-      labels: targetOutputData,
-      stats: {
-        duplicateRowsRemoved: 0,
-        rowsParsed: targetOutputData.invoiceAndOrderData.length,
-      },
-    };
-  } catch (e) {
-    console.log('JSON.parse threw an error. Attempting to parse as csv...', e);
+function getParsedLabelsFromJson(jsonText: string): ParsedLabelsTyped {
+  let json: unknown;
+  try {
+    json = JSON.parse(jsonText);
+  } catch (error) {
+    console.error('Error parsing JSON file', error);
+    throw new Error('The JSON in it is not complete or not valid.');
   }
 
-  return getParsedLabelsFromCsv(fileText);
+  const result = CombinedOutputDataZod.safeParse(json);
+  if (!result.success) {
+    console.error('The JSON file is not a Target file', result.error);
+    const [firstIssue] = result.error.issues;
+    throw new Error(
+      `It does not have the fields of a Target file. First problem: ${firstIssue?.path.join(
+        '.',
+      )}: ${firstIssue?.message}`,
+    );
+  }
+
+  return {
+    _type: 'target',
+    labels: result.data,
+    stats: {
+      duplicateRowsRemoved: 0,
+      rowsParsed: result.data.invoiceAndOrderData.length,
+    },
+  };
 }
 
 export function getParsedLabelsFromCsv(csvText: string): ParsedLabelsTyped {
@@ -124,8 +140,7 @@ export function getParsedLabelsFromCsv(csvText: string): ParsedLabelsTyped {
   if (parseResult.errors.length > 0) {
     console.error('Error parsing CSV file', parseResult.errors);
     throw new Error(
-      'Error parsing CSV file: ' +
-        parseResult.errors.map((e) => e.message).join('\n'),
+      `Error parsing CSV file: ${parseResult.errors[0]?.message} (${parseResult.errors.length} errors in all)`,
     );
   }
 

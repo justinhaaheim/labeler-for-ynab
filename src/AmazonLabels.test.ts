@@ -76,24 +76,37 @@ describe('labels from an Amazon file', () => {
     expect(getDate('March 11, 2020')).toBe('2020-03-11');
   });
 
-  it('expects a refund within 120 days of the order', () => {
-    const labels = getLabels(`${HEADER}\n${makeRow({refund: '5.00'})}`);
-    const refund = labels.filter((label) => label.id.endsWith('__return'));
-    const findRefund = (date: string) =>
-      getMatchCandidatesForAllLabels(refund, [
-        {
-          account_id: 'account-1',
-          account_name: 'Test Card',
-          amount: 5000,
-          approved: false,
-          cleared: 'cleared',
-          date,
-          deleted: false,
-          id: 't1',
-          subtransactions: [],
-        },
-      ])[0]?.candidates.length;
-    expect(findRefund('2020-06-20')).toBe(1);
-    expect(findRefund('2020-08-20')).toBe(0);
-  });
+  it.each([
+    ['the order', '', '2020-06-20', '2020-08-20'],
+    [
+      'a later charge',
+      '"Visa ending in 0000: May 10, 2020: $25.00; "',
+      '2020-08-20',
+      '2020-10-20',
+    ],
+  ])(
+    'expects a refund within 120 days of %s',
+    (_name, payments, inside, outside) => {
+      const labels = getLabels(
+        `${HEADER}\n${makeRow({payments, refund: '5.00'})}`,
+      );
+      const refund = labels.filter((label) => label.id.endsWith('__return'));
+      const findRefund = (date: string) =>
+        getMatchCandidatesForAllLabels(refund, [
+          {
+            account_id: 'account-1',
+            account_name: 'Test Card',
+            amount: 5000,
+            approved: false,
+            cleared: 'cleared',
+            date,
+            deleted: false,
+            id: 't1',
+            subtransactions: [],
+          },
+        ])[0]?.candidates.length;
+      expect(findRefund(inside)).toBe(1);
+      expect(findRefund(outside)).toBe(0);
+    },
+  );
 });
