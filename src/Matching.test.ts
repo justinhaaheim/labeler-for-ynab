@@ -12,52 +12,51 @@ describe('resolveBestMatchForLabels', () => {
         candidates: [
           {
             account_id: 'a1',
-            account_name: '📦 Chase Amazon Card',
-            amount: -74970,
+            account_name: 'Test Card',
+            amount: -25000,
             approved: false,
             category_name: 'Uncategorized',
             cleared: 'cleared',
-            date: '2023-06-08',
+            date: '2020-03-08',
             // dateDiff: 0,
             deleted: false,
             id: 'c1',
-            import_id: 'YNAB:-74970:2023-06-08:1',
+            import_id: 'YNAB:-25000:2020-03-08:1',
             import_payee_name: 'Amazon',
-            import_payee_name_original: 'AMZN Mktp US*U91LS2SX3',
-            payee_id: '14e768f7-e886-41a8-bee9-8708db9e04d8',
+            import_payee_name_original: 'AMZN Mktp US*1A2B3C4D1',
+            payee_id: 'payee-1',
             payee_name: 'Amazon',
             subtransactions: [],
           },
           {
             account_id: 'a1',
-            account_name: '📦 Chase Amazon Card',
-            amount: -74970,
+            account_name: 'Test Card',
+            amount: -25000,
             approved: false,
             category_name: 'Uncategorized',
             cleared: 'cleared',
-            date: '2023-06-09',
+            date: '2020-03-09',
             // dateDiff: 86400000,
             deleted: false,
             id: 'c2',
-            import_id: 'YNAB:-74970:2023-06-09:1',
+            import_id: 'YNAB:-25000:2020-03-09:1',
             import_payee_name: 'Amazon',
-            import_payee_name_original: 'AMZN Mktp US*5E8SD6T73',
-            payee_id: '14e768f7-e886-41a8-bee9-8708db9e04d8',
+            import_payee_name_original: 'AMZN Mktp US*1A2B3C4D2',
+            payee_id: 'payee-1',
             payee_name: 'Amazon',
             subtransactions: [],
           },
         ],
         label: {
-          amount: -74.97,
-          date: '2023-06-08',
-          id: '112-3082846-1111111__1_of_2',
+          amount: -25,
+          date: '2020-03-08',
+          id: '000-0000000-0000006__1_of_2',
           memo: [
             {flexShrink: 0, onOverflow: 'omit', value: '(charge 1/2)'},
             {
               flexShrink: 1,
               onOverflow: 'truncate',
-              value:
-                'Linen Curtains 96 Inch Long Linen Sheer Curtains Ivory Linen Textured Curtains Light Filtering Grommet Window Treatments Panels/Drapes for Livingroom Privacy Added (2 Panels, 52Wx96L, Ivory)',
+              value: 'Garden hose',
             },
           ],
           payee: 'Amazon',
@@ -67,52 +66,51 @@ describe('resolveBestMatchForLabels', () => {
         candidates: [
           {
             account_id: 'a1',
-            account_name: '📦 Chase Amazon Card',
-            amount: -74970,
+            account_name: 'Test Card',
+            amount: -25000,
             approved: false,
             category_name: 'Uncategorized',
             cleared: 'cleared',
-            date: '2023-06-08',
+            date: '2020-03-08',
             // dateDiff: 0,
             deleted: false,
             id: 'c1',
-            import_id: 'YNAB:-74970:2023-06-08:1',
+            import_id: 'YNAB:-25000:2020-03-08:1',
             import_payee_name: 'Amazon',
-            import_payee_name_original: 'AMZN Mktp US*U91LS2SX3',
-            payee_id: '14e768f7-e886-41a8-bee9-8708db9e04d8',
+            import_payee_name_original: 'AMZN Mktp US*1A2B3C4D1',
+            payee_id: 'payee-1',
             payee_name: 'Amazon',
             subtransactions: [],
           },
           {
             account_id: 'a1',
-            account_name: '📦 Chase Amazon Card',
-            amount: -74970,
+            account_name: 'Test Card',
+            amount: -25000,
             approved: false,
             category_name: 'Uncategorized',
             cleared: 'cleared',
-            date: '2023-06-09',
+            date: '2020-03-09',
             // dateDiff: 86400000,
             deleted: false,
             id: 'c2',
-            import_id: 'YNAB:-74970:2023-06-09:1',
+            import_id: 'YNAB:-25000:2020-03-09:1',
             import_payee_name: 'Amazon',
-            import_payee_name_original: 'AMZN Mktp US*5E8SD6T73',
-            payee_id: '14e768f7-e886-41a8-bee9-8708db9e04d8',
+            import_payee_name_original: 'AMZN Mktp US*1A2B3C4D2',
+            payee_id: 'payee-1',
             payee_name: 'Amazon',
             subtransactions: [],
           },
         ],
         label: {
-          amount: -74.97,
-          date: '2023-06-07',
-          id: '112-3082846-1111111__2_of_2',
+          amount: -25,
+          date: '2020-03-07',
+          id: '000-0000000-0000006__2_of_2',
           memo: [
             {flexShrink: 0, onOverflow: 'omit', value: '(charge 2/2)'},
             {
               flexShrink: 1,
               onOverflow: 'truncate',
-              value:
-                'Linen Curtains 96 Inch Long Linen Sheer Curtains Ivory Linen Textured Curtains Light Filtering Grommet Window Treatments Panels/Drapes for Livingroom Privacy Added (2 Panels, 52Wx96L, Ivory)',
+              value: 'Garden hose',
             },
           ],
           payee: 'Amazon',
@@ -124,10 +122,10 @@ describe('resolveBestMatchForLabels', () => {
 
     // console.log('result:', result);
     expect(result[0]?.label.id).toContain('1_of_2');
-    expect(result[0]?.transactionMatch?.date).toMatch('2023-06-08');
+    expect(result[0]?.transactionMatch?.date).toMatch('2020-03-08');
 
     expect(result[1]?.label.id).toContain('2_of_2');
-    expect(result[1]?.transactionMatch?.date).toMatch('2023-06-09');
+    expect(result[1]?.transactionMatch?.date).toMatch('2020-03-09');
 
     // With the current rules the older label chooses first, so that each charge
     // comes one day after its label. The result keeps the order of the file.
@@ -135,8 +133,8 @@ describe('resolveBestMatchForLabels', () => {
     expect(
       newResult.map((m) => [m.label.date, m.transactionMatch?.date]),
     ).toEqual([
-      ['2023-06-08', '2023-06-09'],
-      ['2023-06-07', '2023-06-08'],
+      ['2020-03-08', '2020-03-09'],
+      ['2020-03-07', '2020-03-08'],
     ]);
   });
 });

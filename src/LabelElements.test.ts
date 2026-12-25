@@ -94,7 +94,7 @@ describe('renders a markdown label predictably', () => {
       flexShrink: 1,
       marginEnd: 0,
       onOverflow: 'truncate',
-      value: 'Sony MDR7506 Professional Large Diaphragm Headphone; ',
+      value: 'Acme QWE1234 Professional Large Umbrellas Handstand; ',
     },
     {
       flexShrink: 0,
@@ -107,7 +107,7 @@ describe('renders a markdown label predictably', () => {
       marginEnd: 0,
       onOverflow: 'omit',
       value:
-        'https://amzn.com/gp/your-account/order-details/?orderID=114-8644243-5542622',
+        'https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000005',
     },
     {
       flexShrink: 0,
@@ -119,38 +119,38 @@ describe('renders a markdown label predictably', () => {
   it('renders a label with no limit', () => {
     // length: 134
     const expectedOutput =
-      '@@ [Sony MDR7506 Professional Large Diaphragm Headphone;](https://amzn.com/gp/your-account/order-details/?orderID=114-8644243-5542622)';
+      '@@ [Acme QWE1234 Professional Large Umbrellas Handstand;](https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000005)';
     expect(renderLabel(baseElements, Infinity)).toBe(expectedOutput);
   });
 
   it('truncates shrinkable elements first', () => {
     const length133Output =
-      '@@ [Sony MDR7506 Professional Large Diaphragm Headphon…](https://amzn.com/gp/your-account/order-details/?orderID=114-8644243-5542622)';
+      '@@ [Acme QWE1234 Professional Large Umbrellas Handstan…](https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000005)';
     // length 133 should remove the semicolon from the product name
     expect(renderLabel(baseElements, 133)).toBe(length133Output);
   });
 
   it('handles trailing whitespace predictably', () => {
     const length124Output =
-      '@@ [Sony MDR7506 Professional Large Diaphragm…](https://amzn.com/gp/your-account/order-details/?orderID=114-8644243-5542622)';
-    // length 125 should shrink it to "...Large Diaphragm H", but then the final character will be converted to an ellipsis and the whitespace will be trimmed between Diaphragm and the ellipsis, so it's the same as trimming to 124 chars
+      '@@ [Acme QWE1234 Professional Large Umbrellas…](https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000005)';
+    // length 125 should shrink it to "...Large Umbrellas H", but then the final character will be converted to an ellipsis and the whitespace will be trimmed between Umbrellas and the ellipsis, so it's the same as trimming to 124 chars
     expect(renderLabel(baseElements, 125)).toBe(length124Output);
 
-    // length 124 should shrink it to "...Large Diaphragm ", but then the final space will be trimmed.
+    // length 124 should shrink it to "...Large Umbrellas ", but then the final space will be trimmed.
     expect(renderLabel(baseElements, 124)).toBe(length124Output);
   });
 
   it('shrinks the item names entirely before omitting items with flexShrink = 0', () => {
     // TODO: This isn't ideal, as the markdown likely won't show the link at all
     const length82Output =
-      '@@ [](https://amzn.com/gp/your-account/order-details/?orderID=114-8644243-5542622)';
+      '@@ [](https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000005)';
     expect(renderLabel(baseElements, 82)).toBe(length82Output);
   });
 
   it('renders a broken markdown link (TODO: FIND A STRATEGY TO AVOID THIS)', () => {
     // TODO: This isn't ideal, as the markdown likely won't show the link at all
     const length81Output =
-      '@@ [](https://amzn.com/gp/your-account/order-details/?orderID=114-8644243-5542622';
+      '@@ [](https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000005';
     expect(renderLabel(baseElements, 81)).toBe(length81Output);
   });
 
@@ -158,7 +158,7 @@ describe('renders a markdown label predictably', () => {
     // TODO: This isn't ideal, as the markdown likely won't show the link at all
     // String is only 58 characters long
     const length80Output =
-      '@@ [Sony MDR7506 Professional Large Diaphragm Headphone;](';
+      '@@ [Acme QWE1234 Professional Large Umbrellas Handstand;](';
     expect(renderLabel(baseElements, 80)).toBe(length80Output);
   });
 });

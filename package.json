@@ -9,10 +9,10 @@
   },
   "scripts": {
     "build": "tsc && vite build",
-    "clean:build": "rm -rf build/",
+    "clean:build": "rm -rf dist/",
     "clean:node-modules": "rm -rf node_modules/",
     "dev": "vite",
-    "lint:fix": "npm run lint --fix",
+    "lint:fix": "npm run lint -- --fix",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "prettier-check": "prettier --check .",
     "prettier": "prettier --write .",

@@ -11,8 +11,8 @@ import {type LabelElement, ON_TRUNCATE_TYPES} from './LabelElements';
  *
  * @param url
  *
- * Example long link: https://www.amazon.com/gp/your-account/order-details/ref=ppx_yo_dt_b_order_details_o02?ie=UTF8&orderID=112-2959450-8957868
- * Can be shortened to: https://amzn.com/gp/your-account/order-details/?orderID=112-2959450-8957868
+ * Example long link: https://www.amazon.com/gp/your-account/order-details/ref=ppx_yo_dt_b_order_details_o02?ie=UTF8&orderID=000-0000000-0000001
+ * Can be shortened to: https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000001
  */
 export function shortenAmazonOrderURL(urlString: string): string {
   const url = new URL(urlString);
