@@ -1,4 +1,8 @@
-import {type MatchCandidate, resolveBestMatchForLabels} from './Matching';
+import {
+  type MatchCandidate,
+  resolveBestMatchForLabels,
+  resolveMatchesOldestLabelFirst,
+} from './Matching';
 
 describe('resolveBestMatchForLabels', () => {
   // This is a regression test to cover a bug where only one transaction would get a match, the other would have none.
@@ -124,5 +128,15 @@ describe('resolveBestMatchForLabels', () => {
 
     expect(result[1]?.label.id).toContain('2_of_2');
     expect(result[1]?.transactionMatch?.date).toMatch('2023-06-09');
+
+    // With the current rules the older label chooses first, so that each charge
+    // comes one day after its label. The result keeps the order of the file.
+    const newResult = resolveMatchesOldestLabelFirst(matchCandidates);
+    expect(
+      newResult.map((m) => [m.label.date, m.transactionMatch?.date]),
+    ).toEqual([
+      ['2023-06-08', '2023-06-09'],
+      ['2023-06-07', '2023-06-08'],
+    ]);
   });
 });

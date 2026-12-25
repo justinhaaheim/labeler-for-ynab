@@ -23,6 +23,7 @@ import {
   ON_TRUNCATE_TYPES,
   renderLabel,
 } from './LabelElements';
+import {TARGET_PAYEE_NAME} from './LabelTypes';
 import {trimToYNABMaxMemoLength, YNAB_MAX_MEMO_LENGTH} from './Sync';
 import {
   DEFAULT_PRODUCT_CATEGORY,
@@ -760,7 +761,7 @@ export function getLabelsFromTargetOrderData(
                 date: getDateString(invoiceDetail.date),
                 id: invoiceDetail.id,
                 memo: memoLabel,
-                payee: 'Target',
+                payee: TARGET_PAYEE_NAME,
                 subTransactions: subTransactionsStripped ?? undefined,
                 // TODO: use tenant_key instead of hardcoding "Target"
                 // payee: invoiceAndOrderDataEntry.orderHistoryData.tenant_key,

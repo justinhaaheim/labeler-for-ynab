@@ -1,14 +1,19 @@
 import type {StandardTransactionTypeWithLabelElements} from '../LabelTypes';
+import type {LabelSyncFilterConfig} from '../matchLabels';
 import type {UpdateLogChunkV1} from '../Sync';
 import type {API, TransactionDetail} from 'ynab';
 
-import {renderFinalizedMatches} from '../LabelElements';
-import {
-  getMatchCandidatesForAllLabels,
-  resolveBestMatchForLabels,
-} from '../Matching';
+import {matchLabels} from '../matchLabels';
 import {syncLabelsToYnab} from '../Sync';
 import {FAKE_ACCOUNT_ID, FAKE_BUDGET_ID} from './fakeYnab';
+
+export const FILTER_NOTHING: LabelSyncFilterConfig = {
+  omitAlreadyApproved: false,
+  omitAlreadyCategorized: false,
+  omitNonemptyMemo: false,
+  omitReconciled: false,
+  omitSuspectedAlreadyLabeled: false,
+};
 
 export function makeLabel(
   overrides: Partial<StandardTransactionTypeWithLabelElements> = {},
@@ -28,7 +33,6 @@ export function makeSplitLabel(
   overrides: Partial<StandardTransactionTypeWithLabelElements> = {},
 ): StandardTransactionTypeWithLabelElements {
   return makeLabel({
-    payee: 'Target',
     subTransactions: [
       {amount: -15000, memo: 'Groceries'},
       {amount: -10000, memo: 'Household'},
@@ -53,15 +57,15 @@ export async function fetchMatchAndSync(
   ynabAPI: API,
   labels: StandardTransactionTypeWithLabelElements[],
 ): Promise<UpdateLogChunkV1> {
-  const matches = resolveBestMatchForLabels(
-    getMatchCandidatesForAllLabels(labels, await fetchTransactions(ynabAPI)),
-  );
   return await syncLabelsToYnab({
     accountID: FAKE_ACCOUNT_ID,
     budgetID: FAKE_BUDGET_ID,
-    finalizedMatches: renderFinalizedMatches({
-      finalizedMatches: matches.map((match) => ({...match, warnings: []})),
+    finalizedMatches: matchLabels({
+      filterConfig: FILTER_NOTHING,
+      labels,
       prefix: '',
+      transactions: await fetchTransactions(ynabAPI),
+      useOldRules: false,
     }),
     ynabAPI,
   });

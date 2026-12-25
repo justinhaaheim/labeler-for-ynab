@@ -1,12 +1,8 @@
 import type {ConverterOptionsConfig} from './Converters';
 import type {ParsedLabelsTyped} from './LabelParser';
 import type {StandardTransactionTypeWithLabelElements} from './LabelTypes';
-import type {
-  LabelTransactionMatchFinalized,
-  LabelTransactionMatchWithWarnings,
-  LabelWarning,
-  MatchCandidate,
-} from './Matching';
+import type {LabelTransactionMatchFinalized} from './Matching';
+import type {LabelSyncFilterConfig} from './matchLabels';
 import type {UpdateLogChunkV1} from './Sync';
 import type {YNABErrorType} from './YnabHelpers';
 import type * as ynab from 'ynab';
@@ -61,15 +57,8 @@ import {getIsDevMode} from './Flags';
 import {getBooleanParamFlag} from './getParamFlag';
 import initiateUserJSONDownload from './initiateUserJSONDownlaod';
 import InputFileUpload from './InputFileUpload';
-import {
-  isSuspectedAlreadyLabeled,
-  renderFinalizedMatches,
-  renderStandardTransactionFromLabelElements,
-} from './LabelElements';
-import {
-  getMatchCandidatesForAllLabels,
-  resolveBestMatchForLabels,
-} from './Matching';
+import {renderStandardTransactionFromLabelElements} from './LabelElements';
+import {matchLabels} from './matchLabels';
 import NewTransactionDataGrid from './NewTransactionDataGrid';
 import {
   syncLabelsToYnab,
@@ -92,18 +81,12 @@ import {
 
 const UNDERSCORE_STRING = '__';
 
-type LabelSyncFilterConfig = {
-  omitAlreadyApproved: boolean;
-  omitAlreadyCategorized: boolean;
-  omitNonemptyMemo: boolean;
-  omitReconciled: boolean;
-  omitSuspectedAlreadyLabeled: boolean;
-};
-
 function App() {
   const {mode} = useColorScheme();
 
   const enableBudgetExport = getBooleanParamFlag('enableExport', false);
+  // Add ?oldMatching=1 to the address to go back to the old rules
+  const useOldMatchingRules = getBooleanParamFlag('oldMatching', false);
 
   const [_ynabToken, setYnabToken] = useState<string | null>(null);
   const [ynabTokenExpirationTimestamp, setYnabTokenExpirationTimestamp] =
@@ -250,97 +233,39 @@ function App() {
   const [updateLogsList, setUpdateLogsList] = useState<UpdateLogChunkV1[]>([]);
 
   const [showAllLabelsAndTransactions, setShowAllLabelsAndTransactions] =
-    useState<boolean>(getIsDevMode());
+    useState<boolean>(true);
 
-  const matchCandidates = useMemo<MatchCandidate[] | null>(() => {
-    if (labelsWithLabelElements == null || transactions == null) {
-      return null;
-    }
-
-    // Apply the filters BEFORE we try to match, so that we don't match to a transaction that will be ineligible if there's another possible match
-    const filteredTransactions = transactions.filter((t) => {
-      // Filter this transaction out if we're NOT supposed to apply
-      // to transactions with a nonempty memo, AND the memo is not empty
-      if (
-        labelSyncFilterConfig.omitNonemptyMemo &&
-        (t.memo ?? '').trim().length > 0
-      ) {
-        return false;
-      }
-
-      if (
-        labelSyncFilterConfig.omitAlreadyCategorized &&
-        t.category_id != null
-      ) {
-        return false;
-      }
-
-      if (labelSyncFilterConfig.omitReconciled && t.cleared === 'reconciled') {
-        return false;
-      }
-
-      if (labelSyncFilterConfig.omitAlreadyApproved && t.approved) {
-        return false;
-      }
-
-      if (
-        labelSyncFilterConfig.omitSuspectedAlreadyLabeled &&
-        isSuspectedAlreadyLabeled(t.memo ?? '')
-      ) {
-        return false;
-      }
-
-      return true;
-    });
-
-    const newMatchCandidates = getMatchCandidatesForAllLabels(
+  const finalizedMatches = useMemo<LabelTransactionMatchFinalized[]>(
+    () =>
+      labelsWithLabelElements == null || transactions == null
+        ? []
+        : matchLabels({
+            filterConfig: labelSyncFilterConfig,
+            labels: labelsWithLabelElements,
+            prefix: labelPrefix,
+            transactions,
+            useOldRules: useOldMatchingRules,
+          }),
+    [
+      labelPrefix,
+      labelSyncFilterConfig,
       labelsWithLabelElements,
-      filteredTransactions,
-    );
-    console.debug('newMatchCandidates:', newMatchCandidates);
-    return newMatchCandidates;
-  }, [
-    labelSyncFilterConfig.omitAlreadyApproved,
-    labelSyncFilterConfig.omitAlreadyCategorized,
-    labelSyncFilterConfig.omitNonemptyMemo,
-    labelSyncFilterConfig.omitReconciled,
-    labelSyncFilterConfig.omitSuspectedAlreadyLabeled,
-    labelsWithLabelElements,
-    transactions,
-  ]);
-
-  const finalizedMatches: LabelTransactionMatchFinalized[] = useMemo(() => {
-    if (matchCandidates == null) {
-      return [];
-    }
-
-    const resolvedMatches = resolveBestMatchForLabels(matchCandidates);
-    console.debug('resolvedMatches:', resolvedMatches);
-
-    const matchesWithWarnings: LabelTransactionMatchWithWarnings[] =
-      resolvedMatches.map((match) => {
-        const warnings: LabelWarning[] = [];
-
-        if (match.transactionMatch == null) {
-          warnings.push({message: 'No matching transaction found.'});
-        }
-
-        return {...match, warnings};
-      });
-
-    const newFinalizedMatches = renderFinalizedMatches({
-      // TODO: Write a function to assert the nonNullable type
-      finalizedMatches: matchesWithWarnings,
-      prefix: labelPrefix,
-    });
-
-    console.debug('finalizedMatches:', newFinalizedMatches);
-    return newFinalizedMatches;
-  }, [matchCandidates, labelPrefix]);
+      transactions,
+      useOldMatchingRules,
+    ],
+  );
 
   const successfulMatchesCount = finalizedMatches.filter(
     (match) => match.transactionMatch != null,
   ).length;
+  const skippedMatchesCount = finalizedMatches.filter(
+    (match) => match.skippedTransaction != null,
+  ).length;
+  const warningsCount = finalizedMatches.filter(
+    (match) => match.warnings.length > 0,
+  ).length;
+  const isMatchingDone =
+    labelsWithLabelElements != null && transactions != null;
 
   /////////////////////////////////////////////////
   // Effects
@@ -901,6 +826,11 @@ function App() {
                     <CardOverflow sx={{mt: '-12px'}}>
                       <CardActions sx={{alignSelf: 'flex-end', pt: 2}}>
                         <Stack spacing={2}>
+                          {warningsCount > 0 && (
+                            <Typography color="warning" level="body-sm">
+                              {`${warningsCount} of ${finalizedMatches.length} labels have a warning. See the table below.`}
+                            </Typography>
+                          )}
                           <Stack direction="row" spacing={2}>
                             <Button
                               disabled={
@@ -1013,20 +943,30 @@ function App() {
                       } YNAB transactions fetched`}</Typography>
 
                       <Typography>{`${
-                        matchCandidates == null
-                          ? UNDERSCORE_STRING
-                          : successfulMatchesCount
+                        isMatchingDone
+                          ? successfulMatchesCount
+                          : UNDERSCORE_STRING
                       }/${
                         labelsWithLabelElements?.length ?? UNDERSCORE_STRING
                       } labels matched to a YNAB transaction`}</Typography>
 
+                      {skippedMatchesCount > 0 && (
+                        <Typography>{`${skippedMatchesCount} labels left out (the table says why)`}</Typography>
+                      )}
+
                       <Typography>{`${
-                        matchCandidates == null ||
-                        labelsWithLabelElements == null
-                          ? UNDERSCORE_STRING
-                          : labelsWithLabelElements.length -
-                            successfulMatchesCount
+                        isMatchingDone
+                          ? finalizedMatches.length -
+                            successfulMatchesCount -
+                            skippedMatchesCount
+                          : UNDERSCORE_STRING
                       } labels had no match`}</Typography>
+
+                      {useOldMatchingRules && (
+                        <Typography color="warning">
+                          The old matching rules are on (?oldMatching)
+                        </Typography>
+                      )}
                     </Box>
 
                     {updateLogsList.length > 0 && (

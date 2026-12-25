@@ -3,6 +3,7 @@ import type * as ynab from 'ynab';
 
 // TODO: Support other names in other locales?
 export const AMAZON_PAYEE_NAME = 'Amazon';
+export const TARGET_PAYEE_NAME = 'Target';
 
 // NOTE: the original keys have spaces, so the underscores must be added upon import
 export const AMAZON_IMPORT_KEYS = [

@@ -236,7 +236,10 @@ describe('writing a label into a memo', () => {
 
   it('leaves a transaction alone when nothing of the label would fit', () => {
     // There is room for some text, but a link is written whole or not at all
-    expect(render('n'.repeat(150), linkOnly).isWritten).toBe(false);
+    expect(render('n'.repeat(150), linkOnly)).toMatchObject({
+      isWritten: false,
+      warnings: [expect.stringContaining('Not enough room')],
+    });
     expect(render('n'.repeat(150), linkOnly, 'M').isWritten).toBe(false);
     expect(render('n'.repeat(100), linkOnly, 'M').isWritten).toBe(true);
   });
