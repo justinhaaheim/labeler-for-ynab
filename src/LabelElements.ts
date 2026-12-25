@@ -48,7 +48,11 @@ type RenderLabelElementsConfig = {
 };
 
 export const SEPARATOR_BEFORE_LABEL = '✳️';
-const LABEL_SEPARATORS_INCLUDING_HISTORICAL = [SEPARATOR_BEFORE_LABEL, '@@'];
+const LABEL_SEPARATORS_INCLUDING_HISTORICAL = [
+  SEPARATOR_BEFORE_LABEL,
+  '@@',
+  '##',
+];
 
 export const ELLIPSIS = '…';
 
@@ -88,8 +92,13 @@ function truncateString(s: string, charsToReduce: number): string {
 
 export function isSuspectedAlreadyLabeled(memo: string): boolean {
   // The separator should always have a space after it, so this helps us avoid false positives where @@ might be in some random string
-  return LABEL_SEPARATORS_INCLUDING_HISTORICAL.some((s) =>
-    memo.includes(`${s} `),
+  // A label that did not fit can have left a separator at the end of the memo
+  const memoTrimmed = memo.trim();
+  return LABEL_SEPARATORS_INCLUDING_HISTORICAL.some(
+    (s) =>
+      memo.includes(`${s} `) ||
+      memoTrimmed === s ||
+      memoTrimmed.endsWith(` ${s}`),
   );
 }
 
@@ -299,69 +308,99 @@ export function renderFinalizedMatches({
   prefix,
 }: RenderFinalizedMatchesConfig): LabelTransactionMatchFinalized[] {
   return finalizedMatches.map((match) => {
-    const newWarnings = match.warnings.slice();
+    const getElementsBeforeLabel = (
+      transactionMemo: string,
+    ): LabelElement[] => [
+      // YNAB transaction memo
+      {
+        flexShrink: 0,
+        onOverflow: ON_TRUNCATE_TYPES.truncate,
+        value: transactionMemo,
+      },
 
-    const transactionMemo = match.transactionMatch?.memo ?? '';
+      // divider
+      {flexShrink: 0, onOverflow: 'omit', value: SEPARATOR_BEFORE_LABEL},
 
-    if (
-      match.label.subTransactions != null &&
-      (match.transactionMatch?.subtransactions.length ?? 0) > 0
-    ) {
-      // YNAB does not allow changing the lines of an existing split, and refuses
-      // the whole request. Leave this one out, so that the others go through.
-      newWarnings.push({
-        message: 'The transaction is already split. Left out.',
-      });
+      // prefix
+      {flexShrink: 0, onOverflow: 'omit', value: prefix},
+    ];
+    const getElements = (transactionMemo: string): LabelElement[] => [
+      ...getElementsBeforeLabel(transactionMemo),
+      ...match.label.memo,
+    ];
+    // TODO: Maybe take this in as a function arg rather than assuming 200 here
+    const renderMemo = (transactionMemo: string) =>
+      renderLabel(getElements(transactionMemo), YNAB_MAX_MEMO_LENGTH);
+
+    const {transactionMatch} = match;
+    if (transactionMatch == null) {
       return {
         ...match,
-        newMemo: transactionMemo,
-        transactionMatch: null,
-        warnings: newWarnings,
+        newMemo: renderMemo(''),
+        skippedTransaction: match.skippedTransaction ?? null,
       };
     }
 
-    const charsRemainingForLabel =
-      YNAB_MAX_MEMO_LENGTH - transactionMemo.length;
-    const labelFullLength = renderLabelNoLimit(match.label.memo).length;
+    /** Write nothing to the transaction, and say why */
+    const skip = (message: string): LabelTransactionMatchFinalized => ({
+      ...match,
+      newMemo: renderMemo(''),
+      skippedTransaction: transactionMatch,
+      transactionMatch: null,
+      warnings: [...match.warnings, {message: `${message} Left out.`}],
+    });
 
     if (
-      labelFullLength > charsRemainingForLabel &&
-      charsRemainingForLabel <=
-        REMAINING_CHARS_AVAILABLE_FOR_LABEL_WARNING_THRESHOLD
+      match.label.subTransactions != null &&
+      transactionMatch.subtransactions.length > 0
     ) {
-      newWarnings.push({
-        message: `Insufficient space to add label. ${charsRemainingForLabel} characters available for label.`,
-      });
+      // YNAB does not allow changing the lines of an existing split, and refuses
+      // the whole request. Leave this one out, so that the others go through.
+      return skip('The transaction is already split.');
     }
 
-    if (isSuspectedAlreadyLabeled(transactionMemo)) {
-      newWarnings.push({
-        message: `Transaction appears to already be labeled.`,
-      });
-    }
+    const transactionMemo = transactionMatch.memo ?? '';
+    const newMemo = renderMemo(transactionMemo);
 
-    const newMemo = renderLabel(
-      [
-        // YNAB transaction memo
-        {
-          flexShrink: 0,
-          onOverflow: ON_TRUNCATE_TYPES.truncate,
-          value: transactionMemo,
-        },
-
-        // divider
-        {flexShrink: 0, onOverflow: 'omit', value: SEPARATOR_BEFORE_LABEL},
-
-        // prefix
-        {flexShrink: 0, onOverflow: 'omit', value: prefix},
-
-        // label parts
-        ...match.label.memo,
-      ],
-      // TODO: Maybe take this in as a function arg rather than assuming 200 here
-      YNAB_MAX_MEMO_LENGTH,
+    // Whatever has to be shortened, it is never the memo that was there before
+    const memoBeforeLabel = renderLabelNoLimit(
+      getElementsBeforeLabel(transactionMemo),
     );
-    return {...match, newMemo, warnings: newWarnings};
+    const labelText = newMemo.startsWith(memoBeforeLabel)
+      ? newMemo.slice(memoBeforeLabel.length).trim()
+      : '';
+    const isShortened =
+      renderLabelNoLimit(getElements(transactionMemo)).length >
+      YNAB_MAX_MEMO_LENGTH;
+    const charsRemainingForLabel =
+      YNAB_MAX_MEMO_LENGTH - transactionMemo.length;
+
+    if (
+      isShortened &&
+      (charsRemainingForLabel <=
+        REMAINING_CHARS_AVAILABLE_FOR_LABEL_WARNING_THRESHOLD ||
+        labelText === '' ||
+        labelText === ELLIPSIS)
+    ) {
+      return skip(
+        `Not enough room for the label: the memo has ${transactionMemo.length} of ${YNAB_MAX_MEMO_LENGTH} characters.`,
+      );
+    }
+    if (labelText === '') {
+      return skip('The label is empty.');
+    }
+
+    return {
+      ...match,
+      newMemo,
+      skippedTransaction: null,
+      warnings: isSuspectedAlreadyLabeled(transactionMemo)
+        ? [
+            ...match.warnings,
+            {message: `Transaction appears to already be labeled.`},
+          ]
+        : match.warnings,
+    };
   });
 }
 

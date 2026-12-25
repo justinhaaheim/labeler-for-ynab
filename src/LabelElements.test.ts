@@ -1,4 +1,12 @@
-import {type LabelElement, renderLabel} from './LabelElements';
+import type {TransactionDetail} from 'ynab';
+
+import {
+  isSuspectedAlreadyLabeled,
+  type LabelElement,
+  renderFinalizedMatches,
+  renderLabel,
+} from './LabelElements';
+import {makeLabel} from './testUtils/labelTestUtils';
 
 describe('renders a basic label predictably', () => {
   const baseElements: LabelElement[] = [
@@ -153,4 +161,107 @@ describe('renders a markdown label predictably', () => {
       '@@ [Sony MDR7506 Professional Large Diaphragm Headphone;](';
     expect(renderLabel(baseElements, 80)).toBe(length80Output);
   });
+});
+
+describe('writing a label into a memo', () => {
+  function render(memo: string | undefined, label = makeLabel(), prefix = '') {
+    const transaction: TransactionDetail = {
+      account_id: 'account-1',
+      account_name: 'Test Card',
+      amount: -25000,
+      approved: false,
+      cleared: 'cleared',
+      date: '2020-03-10',
+      deleted: false,
+      id: 't1',
+      memo,
+      subtransactions: [],
+    };
+    const [match] = renderFinalizedMatches({
+      finalizedMatches: [{label, transactionMatch: transaction, warnings: []}],
+      prefix,
+    });
+    return {
+      isWritten: match?.transactionMatch != null,
+      memo: match?.newMemo,
+      warnings: match?.warnings.map((w) => w.message),
+    };
+  }
+  const linkOnly = makeLabel({
+    memo: [
+      {
+        flexShrink: 0,
+        onOverflow: 'omit',
+        value: `https://example.com/${'x'.repeat(60)}`,
+      },
+    ],
+  });
+
+  it('puts the label after the memo', () => {
+    expect(render('my own note')).toEqual({
+      isWritten: true,
+      memo: 'my own note ✳️ Garden hose',
+      warnings: [],
+    });
+  });
+
+  it('shortens a long label', () => {
+    const {isWritten, memo} = render(
+      'n'.repeat(170),
+      makeLabel({
+        memo: [
+          {
+            flexShrink: 1,
+            onOverflow: 'truncate',
+            value: 'Garden hose '.repeat(9),
+          },
+        ],
+      }),
+    );
+    expect(isWritten).toBe(true);
+    expect(memo).toMatch(/^n{170} ✳️ Garden hose.*…$/);
+    expect(memo?.length).toBeLessThanOrEqual(200);
+  });
+
+  it.each([196, 200, 300, 495])(
+    'leaves a transaction with a memo of %d characters alone',
+    (length) => {
+      const result = render('n'.repeat(length));
+      expect(result.isWritten).toBe(false);
+      expect(result.warnings).toEqual([
+        expect.stringContaining('Not enough room'),
+      ]);
+    },
+  );
+
+  it('leaves a transaction alone when nothing of the label would fit', () => {
+    // There is room for some text, but a link is written whole or not at all
+    expect(render('n'.repeat(150), linkOnly).isWritten).toBe(false);
+    expect(render('n'.repeat(150), linkOnly, 'M').isWritten).toBe(false);
+    expect(render('n'.repeat(100), linkOnly, 'M').isWritten).toBe(true);
+  });
+
+  it('does not write a label without text', () => {
+    expect(render('my own note', makeLabel({memo: []})).isWritten).toBe(false);
+  });
+});
+
+describe('isSuspectedAlreadyLabeled', () => {
+  it.each([
+    'my own note ✳️ Garden hose',
+    '✳️ Garden hose',
+    'an older label @@ Garden hose',
+    'an older label ## Garden hose',
+    'nothing after the separator ✳️',
+    '✳️',
+  ])('recognises %j', (memo) => {
+    expect(isSuspectedAlreadyLabeled(memo)).toBe(true);
+  });
+
+  it.each(['', 'my own note', 'mail@@example', 'ticket ##12', '5✳️'])(
+    'does not take %j for a label',
+    (memo) => {
+      expect(isSuspectedAlreadyLabeled(memo)).toBe(false);
+    },
+  );
 });

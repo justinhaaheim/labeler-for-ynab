@@ -75,9 +75,8 @@ const columns: Readonly<GridColumnDef[]> = [
   },
   {
     columnID: 'transactionDate',
-    getNode: (m) =>
-      m.transactionMatch != null ? m.transactionMatch.date ?? '' : '-',
-    getValue: (m) => m.transactionMatch?.date,
+    getNode: (m) => (m.transactionMatch ?? m.skippedTransaction)?.date ?? '-',
+    getValue: (m) => (m.transactionMatch ?? m.skippedTransaction)?.date,
     headerName: 'Matching YNAB TXN Date',
     sx: {width: '10em'},
     truncatable: false,
@@ -85,8 +84,8 @@ const columns: Readonly<GridColumnDef[]> = [
   {
     columnID: 'transactionPayee',
     getNode: (m) =>
-      m.transactionMatch != null ? m.transactionMatch.payee_name ?? '' : '-',
-    getValue: (m) => m.transactionMatch?.payee_name,
+      (m.transactionMatch ?? m.skippedTransaction)?.payee_name ?? '-',
+    getValue: (m) => (m.transactionMatch ?? m.skippedTransaction)?.payee_name,
     headerName: 'Matching YNAB TXN Payee',
     sx: {width: '9em'},
   },

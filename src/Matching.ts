@@ -22,12 +22,15 @@ export interface LabelWarning {
 }
 
 export type LabelTransactionMatchWithWarnings = LabelTransactionMatch & {
+  skippedTransaction?: TransactionDetail | null;
   warnings: LabelWarning[];
 };
 
 export type LabelTransactionMatchFinalized = {
   label: StandardTransactionTypeWithLabelElements;
   newMemo: string;
+  /** The transaction that the label belongs to, when nothing is written to it. The warnings say why. */
+  skippedTransaction: TransactionDetail | null;
   transactionMatch: TransactionDetail | null;
   warnings: LabelWarning[];
 };
