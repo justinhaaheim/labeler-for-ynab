@@ -2,10 +2,13 @@ import {API} from 'ynab';
 
 import {FAKE_BUDGET_ID, installFakeYnab} from './testUtils/fakeYnab';
 import {
+  getYNABApi,
   getYNABErrorHandler,
   getYNABErrorMessage,
   isRefusedByYNAB,
   isYNABAuthError,
+  YNAB_TOKEN_EXPIRATION_TIMESTAMP_LOCAL_STORAGE_KEY,
+  YNAB_TOKEN_LOCAL_STORAGE_KEY,
 } from './YnabHelpers';
 
 async function getErrorFromYNAB(
@@ -63,4 +66,40 @@ describe('errors from YNAB', () => {
       'Nothing to undo.',
     );
   });
+});
+
+describe('getYNABApi', () => {
+  it.each(['the address', 'the session storage'])(
+    'does not write the access token to the console: %s',
+    (source) => {
+      const token = 'secret-made-up-token';
+      const isFromAddress = source === 'the address';
+      const stored: Record<string, string> = isFromAddress
+        ? {}
+        : {
+            [YNAB_TOKEN_EXPIRATION_TIMESTAMP_LOCAL_STORAGE_KEY]: String(
+              Date.now() + 1000 * 60,
+            ),
+            [YNAB_TOKEN_LOCAL_STORAGE_KEY]: token,
+          };
+      const hash = isFromAddress
+        ? `#access_token=${token}&expires_in=7200`
+        : '';
+      Object.assign(globalThis, {
+        sessionStorage: {
+          getItem: (key: string) => stored[key] ?? null,
+          setItem: jest.fn(),
+        },
+        window: {
+          history: {replaceState: jest.fn()},
+          location: {hash, href: `https://example.com/${hash}`},
+        },
+      });
+      const debug = jest.spyOn(console, 'debug');
+
+      expect(getYNABApi().token).toBe(token);
+      expect(debug).toHaveBeenCalled();
+      expect(JSON.stringify(debug.mock.calls)).not.toContain(token);
+    },
+  );
 });

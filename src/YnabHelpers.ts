@@ -50,7 +50,6 @@ export function getYNABApi(): APIInfo {
       Date.now() + expiresInSeconds * 1000 - TOKEN_EXPIRATION_REDUCTION_MS;
 
     console.debug('YNAB token retrieved from URL:', {
-      token,
       tokenExpirationTimestamp,
     });
 
@@ -93,7 +92,6 @@ export function getYNABApi(): APIInfo {
       tokenExpirationTimestamp = tokenExpirationTimestampFromStorage;
 
       console.debug('YNAB token retrieved from session storage:', {
-        token,
         tokenExpirationTimestamp,
       });
     } else {
