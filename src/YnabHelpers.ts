@@ -135,14 +135,66 @@ export function budgetCompareFunctionForSort(
   return d2 - d1;
 }
 
+/** What YNAB said when it refused a request. Null when the error is something else. */
+function getYNABErrorDetail(error: unknown): ynab.ErrorDetail | null {
+  if (typeof error !== 'object' || error == null || !('error' in error)) {
+    return null;
+  }
+  const detail = error.error;
+  return typeof detail === 'object' &&
+    detail != null &&
+    ynab.instanceOfErrorDetail(detail)
+    ? (detail as ynab.ErrorDetail)
+    : null;
+}
+
+export function isYNABAuthError(error: unknown): boolean {
+  return getYNABErrorDetail(error)?.id === '401';
+}
+
+/**
+ * True when YNAB answered that it did not do what was asked. When this is
+ * false (no answer, an answer that cannot be read, or an error in YNAB's
+ * server) a change may have been saved all the same.
+ */
+export function isRefusedByYNAB(error: unknown): boolean {
+  return getYNABErrorDetail(error)?.id.startsWith('4') ?? false;
+}
+
+/** An explanation that can be shown to the user */
+export function getYNABErrorMessage(error: unknown): string {
+  const detail = getYNABErrorDetail(error);
+
+  if (detail != null) {
+    switch (detail.id) {
+      case '401':
+        return 'The YNAB authorization has expired.';
+      case '429':
+        return 'The limit of requests to YNAB is used up. Try again in an hour.';
+      default:
+        return `YNAB answered with an error: ${detail.detail} (${detail.id})`;
+    }
+  }
+
+  if (
+    error instanceof Error &&
+    // The library throws these when there was no answer, or one that is not JSON
+    !['FetchError', 'SyntaxError', 'TypeError'].includes(error.name)
+  ) {
+    return error.message;
+  }
+
+  return 'There was no usable answer from YNAB. Check your internet connection.';
+}
+
 export function getYNABErrorHandler(
   onAuthError?: (e: YNABErrorType) => void,
 ): (error: unknown) => void {
   return (error: unknown) => {
     if (typeof error === 'object' && error != null) {
-      // @ts-ignore TODO: Come back to this type issue re: errors
-      if (ynab.instanceOfErrorDetail(error?.error)) {
-        switch ((error as YNABErrorType).error?.id) {
+      const errorDetail = getYNABErrorDetail(error);
+      if (errorDetail != null) {
+        switch (errorDetail.id) {
           case '401': {
             console.warn(
               '📡❌ Authentication Error when fetching data from YNAB. Reauthorization needed.',

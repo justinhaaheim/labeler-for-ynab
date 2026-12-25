@@ -80,6 +80,9 @@ import {
   getRemainingServerRequests,
   getYNABApi,
   getYNABErrorHandler,
+  getYNABErrorMessage,
+  isRefusedByYNAB,
+  isYNABAuthError,
 } from './YnabHelpers';
 
 const UNDERSCORE_STRING = '__';
@@ -122,6 +125,44 @@ function App() {
       tokenExpirationTimeoutRef.current = null;
     }
   }, []);
+
+  const [errorToShow, setErrorToShow] = useState<{
+    detail: string;
+    title: string;
+  } | null>(null);
+
+  const onYNABError = useCallback(
+    (title: string, error: unknown, advice: string) => {
+      getYNABErrorHandler(onAuthError)(error);
+
+      // An expired authorization has its own message
+      if (!isYNABAuthError(error)) {
+        setErrorToShow({
+          detail: `${getYNABErrorMessage(error)} ${advice}`.trim(),
+          title,
+        });
+      }
+    },
+    [onAuthError],
+  );
+
+  const onYNABWriteError = useCallback(
+    (title: string, error: unknown) => {
+      onYNABError(
+        title,
+        error,
+        isRefusedByYNAB(error)
+          ? ''
+          : 'Look in YNAB whether anything was changed before you try again.',
+      );
+    },
+    [onYNABError],
+  );
+
+  const onUndoError = useCallback(
+    (error: unknown) => onYNABWriteError('The undo failed', error),
+    [onYNABWriteError],
+  );
 
   // Attempt to get the YNAB token
   if (ynabApi == null && ynabTokenUnavailable === false) {
@@ -310,12 +351,15 @@ function App() {
             budgetsResponse.data.budgets.sort(budgetCompareFunctionForSort),
           );
         } catch (error: unknown) {
-          const handler = getYNABErrorHandler(onAuthError);
-          handler(error);
+          onYNABError(
+            'Your budgets could not be loaded',
+            error,
+            'Reload the page to try again.',
+          );
         }
       })();
     }
-  }, [budgets, onAuthError, ynabApi]);
+  }, [budgets, onYNABError, ynabApi]);
 
   useEffect(() => {
     if (ynabApi != null && selectedBudgetID != null && accounts == null) {
@@ -327,12 +371,19 @@ function App() {
           console.debug('📡 Accounts data received', accountsResponse);
           setAccounts(accountsResponse.data.accounts);
         } catch (error: unknown) {
-          const handler = getYNABErrorHandler(onAuthError);
-          handler(error);
+          // Clear the choice, so that it can be made again
+          setSelectedBudgetID((prev) =>
+            prev === selectedBudgetID ? null : prev,
+          );
+          onYNABError(
+            'The accounts could not be loaded',
+            error,
+            'Choose the budget again to try again.',
+          );
         }
       })();
     }
-  }, [accounts, onAuthError, selectedBudgetID, ynabApi]);
+  }, [accounts, onYNABError, selectedBudgetID, ynabApi]);
 
   useEffect(() => {
     if (
@@ -354,12 +405,19 @@ function App() {
           console.debug('transactions:', transactions);
           setTransactions(transactions);
         } catch (error: unknown) {
-          const handler = getYNABErrorHandler(onAuthError);
-          handler(error);
+          // Clear the choice, so that it can be made again
+          setSelectedAccountID((prev) =>
+            prev === selectedAccountID ? null : prev,
+          );
+          onYNABError(
+            'The transactions could not be loaded',
+            error,
+            'Choose the account again to try again.',
+          );
         }
       })();
     }
-  }, [onAuthError, selectedAccountID, selectedBudgetID, transactions, ynabApi]);
+  }, [onYNABError, selectedAccountID, selectedBudgetID, transactions, ynabApi]);
 
   /////////////////////////////////////////////////
   // Functions
@@ -792,7 +850,6 @@ function App() {
                               }
                               onClick={() => {
                                 if (ynabApi == null) {
-                                  // TODO: Show the user these errors instead of failing silently
                                   console.error(
                                     '[Sync labels] YNAB API not available',
                                   );
@@ -811,6 +868,7 @@ function App() {
                                   return;
                                 }
                                 setIsYNABSyncInProgress(true);
+                                setErrorToShow(null);
                                 syncLabelsToYnab({
                                   accountID: selectedAccountID,
                                   budgetID: selectedBudgetID,
@@ -830,7 +888,7 @@ function App() {
                                       error,
                                     );
                                     setIsYNABSyncInProgress(false);
-                                    getYNABErrorHandler(onAuthError)(error);
+                                    onYNABWriteError('The sync failed', error);
                                   });
                               }}
                               startDecorator={
@@ -956,7 +1014,7 @@ function App() {
                           onNewUpdateLogs={(newLog) =>
                             setUpdateLogsList((prev) => [...prev, newLog])
                           }
-                          onYNABAuthError={onAuthError}
+                          onUndoError={onUndoError}
                           updateChunks={updateLogsList}
                           ynabApi={ynabApi}
                         />
@@ -1104,6 +1162,28 @@ function App() {
             Note: you will lose any work on this page when you reauthorize.
             Please download update logs before leaving the page.
           </Typography>
+        </Box>
+      </Snackbar>
+
+      <Snackbar
+        anchorOrigin={{horizontal: 'right', vertical: 'bottom'}}
+        color="danger"
+        endDecorator={
+          <Button
+            color="danger"
+            onClick={() => setErrorToShow(null)}
+            size="sm"
+            variant="soft">
+            Close
+          </Button>
+        }
+        invertedColors
+        open={errorToShow != null && !ynabAuthError}
+        sx={{maxWidth: '50%'}}
+        variant="solid">
+        <Box role="alert" textAlign="start">
+          <Typography level="title-md">{errorToShow?.title}</Typography>
+          <Typography level="body-sm">{errorToShow?.detail}</Typography>
         </Box>
       </Snackbar>
     </>

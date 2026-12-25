@@ -1,4 +1,3 @@
-import type {YNABErrorType} from './YnabHelpers';
 import type * as ynab from 'ynab';
 
 import Button from '@mui/joy/Button';
@@ -16,11 +15,10 @@ import {
   UPDATE_TYPE_PRETTY_STRING,
   type UpdateLogChunkV1,
 } from './Sync';
-import {getYNABErrorHandler} from './YnabHelpers';
 
 type Props = {
   onNewUpdateLogs: (updateLogs: UpdateLogChunkV1) => void;
-  onYNABAuthError: (error: YNABErrorType) => void;
+  onUndoError: (error: unknown) => void;
   updateChunks: UpdateLogChunkV1[];
   ynabApi: ynab.API | null;
 };
@@ -28,7 +26,7 @@ type Props = {
 export default function UpdateLogList({
   onNewUpdateLogs,
   updateChunks,
-  onYNABAuthError,
+  onUndoError,
   ynabApi,
 }: Props) {
   return (
@@ -55,7 +53,7 @@ export default function UpdateLogList({
             })
             .catch((error) => {
               console.error('📡❌ Error undoing the YNAB label sync.', error);
-              getYNABErrorHandler(onYNABAuthError)(error);
+              onUndoError(error);
             });
         };
 

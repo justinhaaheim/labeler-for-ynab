@@ -302,6 +302,24 @@ export function renderFinalizedMatches({
     const newWarnings = match.warnings.slice();
 
     const transactionMemo = match.transactionMatch?.memo ?? '';
+
+    if (
+      match.label.subTransactions != null &&
+      (match.transactionMatch?.subtransactions.length ?? 0) > 0
+    ) {
+      // YNAB does not allow changing the lines of an existing split, and refuses
+      // the whole request. Leave this one out, so that the others go through.
+      newWarnings.push({
+        message: 'The transaction is already split. Left out.',
+      });
+      return {
+        ...match,
+        newMemo: transactionMemo,
+        transactionMatch: null,
+        warnings: newWarnings,
+      };
+    }
+
     const charsRemainingForLabel =
       YNAB_MAX_MEMO_LENGTH - transactionMemo.length;
     const labelFullLength = renderLabelNoLimit(match.label.memo).length;

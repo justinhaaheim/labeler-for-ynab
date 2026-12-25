@@ -67,3 +67,23 @@ describe('sync and undo', () => {
     });
   });
 });
+
+describe('a file with an order whose transaction is already split', () => {
+  it('leaves that transaction alone and labels the others', async () => {
+    const ynab = installFakeYnab([
+      makeFakeTransaction({id: 't1'}),
+      makeFakeTransaction({amount: -30000, id: 't2'}),
+    ]);
+    await fetchMatchAndSync(ynabAPI, [makeSplitLabel()]);
+    const splitBefore = structuredClone(ynab.getTransactions()[0]);
+
+    const syncLog = await fetchMatchAndSync(ynabAPI, [
+      makeSplitLabel(),
+      makeLabel({amount: -30, id: 'order-2'}),
+    ]);
+
+    expect(syncLog.logs.map((log) => log.transactionID)).toEqual(['t2']);
+    expect(ynab.getTransactions()[0]).toEqual(splitBefore);
+    expect(ynab.getTransactions()[1]?.memo).toBe('✳️ Garden hose');
+  });
+});
