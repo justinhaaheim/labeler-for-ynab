@@ -428,31 +428,9 @@ export async function undoSyncLabelsToYnab({
     () => Promise<UpdateLogEntryV1 | null>
   > = [];
 
-  const updateLogChunkResult = {
-    _updateLogVersion: CURRENT_UPDATE_LOG_VERSION,
-    accountID,
-    budgetID,
-    logs: [],
-    revertSourceInfo: {
-      timestamp: updateLogChunk.timestamp,
-      updateID: updateLogChunk.updateID,
-    },
-    timestamp: Date.now(),
-    type: 'undo-sync' as const,
-    updateID: uuidv4(),
-  };
-
+  // Null means that the number could not be read, not that there are none left
   const remainingServerRequestsAtStart =
     await getRemainingServerRequests(ynabAPI);
-
-  if (remainingServerRequestsAtStart == null) {
-    console.error(
-      `[undoSyncLabelsToYnab] remainingServerRequestsAtStart was null. That should not happen. Bailing on undo sync.`,
-      remainingServerRequestsAtStart,
-    );
-    // Return the chunk with no logs included
-    return updateLogChunkResult;
-  }
 
   // const rateLimiter = CustomRateLimiter(
   //   1, // 1 request per unit of time (below)
@@ -555,16 +533,28 @@ export async function undoSyncLabelsToYnab({
   // 1 for the grouped transaction updates, and 2 for each deleteAndRecreate action
   const totalRequestsNeeded = 1 + deleteAndRecreateActions.length * 2;
 
-  if (totalRequestsNeeded > remainingServerRequestsAtStart) {
-    console.error(
-      `[undoSyncLabelsToYnab] ${totalRequestsNeeded} requests needed to undo sync, but only ${remainingServerRequestsAtStart} remain. Bailing.`,
-      {remainingServerRequestsAtStart, totalRequestsNeeded},
+  if (
+    remainingServerRequestsAtStart == null &&
+    deleteAndRecreateActions.length > 0
+  ) {
+    throw new Error(
+      'Nothing was undone: it could not be read how many requests YNAB still accepts, and the undo of a split must not stop halfway. Try again later.',
     );
-    return updateLogChunkResult;
+  }
+
+  if (
+    remainingServerRequestsAtStart != null &&
+    totalRequestsNeeded > remainingServerRequestsAtStart
+  ) {
+    throw new Error(
+      `Nothing was undone: this needs ${totalRequestsNeeded} requests to YNAB, and YNAB accepts only ${remainingServerRequestsAtStart} more in this hour. Try again in an hour.`,
+    );
   }
 
   console.log(
-    `${totalRequestsNeeded} server requests needed to undo sync. ${remainingServerRequestsAtStart} remaining.`,
+    `${totalRequestsNeeded} server requests needed to undo sync. ${
+      remainingServerRequestsAtStart ?? 'An unknown number'
+    } remaining.`,
   );
 
   console.debug(

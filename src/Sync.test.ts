@@ -68,6 +68,47 @@ describe('sync and undo', () => {
   });
 });
 
+describe('undo when the number of requests left at YNAB is not known', () => {
+  const failures = {
+    'YNAB does not send the number': {rateLimitHeader: null},
+    'YNAB sends something else': {rateLimitHeader: 'unlimited'},
+    'the request for it fails': {
+      failWith: ({path}: {path: string}) => (path === '/user' ? 500 : null),
+    },
+  };
+
+  it.each(Object.entries(failures))(
+    'takes the labels out all the same: %s',
+    async (_name, config) => {
+      const ynab = installFakeYnab([makeFakeTransaction()], config);
+      const before = structuredClone(ynab.getTransactions());
+
+      const syncLog = await fetchMatchAndSync(ynabAPI, [makeLabel()]);
+      const undoLog = await undoSyncLabelsToYnab({
+        updateLogChunk: syncLog,
+        ynabAPI,
+      });
+
+      expect(undoLog.logs.map((log) => log.updateSucceeded)).toEqual([true]);
+      expect(ynab.getTransactions()).toEqual(before);
+    },
+  );
+});
+
+describe('undo when too few requests are left at YNAB', () => {
+  it('says so and changes nothing', async () => {
+    const ynab = installFakeYnab([makeFakeTransaction()]);
+    const syncLog = await fetchMatchAndSync(ynabAPI, [makeLabel()]);
+    const afterSync = structuredClone(ynab.getTransactions());
+
+    ynab.config.rateLimitHeader = '200/200';
+    await expect(
+      undoSyncLabelsToYnab({updateLogChunk: syncLog, ynabAPI}),
+    ).rejects.toThrow('Try again in an hour');
+    expect(ynab.getTransactions()).toEqual(afterSync);
+  });
+});
+
 describe('a file with an order whose transaction is already split', () => {
   it('leaves that transaction alone and labels the others', async () => {
     const ynab = installFakeYnab([
