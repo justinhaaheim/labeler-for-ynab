@@ -57,7 +57,7 @@ export async function fetchMatchAndSync(
   ynabAPI: API,
   labels: StandardTransactionTypeWithLabelElements[],
 ): Promise<UpdateLogChunkV1> {
-  return await syncLabelsToYnab({
+  const result = await syncLabelsToYnab({
     accountID: FAKE_ACCOUNT_ID,
     budgetID: FAKE_BUDGET_ID,
     finalizedMatches: matchLabels({
@@ -69,4 +69,8 @@ export async function fetchMatchAndSync(
     }),
     ynabAPI,
   });
+  if (result.type !== 'synced') {
+    throw new Error('The sync wrote nothing');
+  }
+  return result.updateLogs;
 }

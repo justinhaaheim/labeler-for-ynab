@@ -223,7 +223,8 @@ function App() {
       omitAlreadyCategorized: false,
       omitNonemptyMemo: false,
       omitReconciled: true,
-      omitSuspectedAlreadyLabeled: false,
+      // The old rules would give the label to another transaction
+      omitSuspectedAlreadyLabeled: !useOldMatchingRules,
     });
 
   const [labelPrefixNotDeferred, setLabelPrefixNotDeferred] =
@@ -293,6 +294,8 @@ function App() {
   }, [budgets, onYNABError, ynabApi]);
 
   useEffect(() => {
+    // An answer that arrives after another choice was made must be ignored
+    let isCurrent = true;
     if (ynabApi != null && selectedBudgetID != null && accounts == null) {
       (async function () {
         console.debug('📡 Fetching accounts data...');
@@ -300,12 +303,15 @@ function App() {
           const accountsResponse =
             await ynabApi.accounts.getAccounts(selectedBudgetID);
           console.debug('📡 Accounts data received', accountsResponse);
-          setAccounts(accountsResponse.data.accounts);
+          if (isCurrent) {
+            setAccounts(accountsResponse.data.accounts);
+          }
         } catch (error: unknown) {
+          if (!isCurrent) {
+            return;
+          }
           // Clear the choice, so that it can be made again
-          setSelectedBudgetID((prev) =>
-            prev === selectedBudgetID ? null : prev,
-          );
+          setSelectedBudgetID(null);
           onYNABError(
             'The accounts could not be loaded',
             error,
@@ -314,9 +320,14 @@ function App() {
         }
       })();
     }
+    return () => {
+      isCurrent = false;
+    };
   }, [accounts, onYNABError, selectedBudgetID, ynabApi]);
 
   useEffect(() => {
+    // An answer that arrives after another choice was made must be ignored
+    let isCurrent = true;
     if (
       ynabApi != null &&
       selectedBudgetID != null &&
@@ -334,12 +345,15 @@ function App() {
           const transactions = transactionsResponse.data.transactions;
           console.debug(`${transactions.length} transactions fetched`);
           console.debug('transactions:', transactions);
-          setTransactions(transactions);
+          if (isCurrent) {
+            setTransactions(transactions);
+          }
         } catch (error: unknown) {
+          if (!isCurrent) {
+            return;
+          }
           // Clear the choice, so that it can be made again
-          setSelectedAccountID((prev) =>
-            prev === selectedAccountID ? null : prev,
-          );
+          setSelectedAccountID(null);
           onYNABError(
             'The transactions could not be loaded',
             error,
@@ -348,6 +362,9 @@ function App() {
         }
       })();
     }
+    return () => {
+      isCurrent = false;
+    };
   }, [onYNABError, selectedAccountID, selectedBudgetID, transactions, ynabApi]);
 
   /////////////////////////////////////////////////
@@ -385,13 +402,22 @@ function App() {
       setIsYNABSyncInProgress(true);
       setErrorToShow(null);
       try {
-        const updateLogs = await syncLabelsToYnab({
+        const result = await syncLabelsToYnab({
           accountID: selectedAccountID,
           budgetID: selectedBudgetID,
           finalizedMatches: finalizedMatches,
           ynabAPI: ynabApi,
         });
-        setUpdateLogsList((prev) => [...prev, updateLogs]);
+        if (result.type === 'synced') {
+          setUpdateLogsList((prev) => [...prev, result.updateLogs]);
+        } else {
+          setErrorToShow({
+            detail: `Changed in YNAB since this page read them: ${result.changedCount} of the matched transactions. The page now reads them again. Check the table, then press Sync again.`,
+            title: 'Nothing was written',
+          });
+        }
+        // Read them again, so that the page shows what is in YNAB now
+        setTransactions(null);
       } catch (error: unknown) {
         console.error('📡❌ Error syncing labels to YNAB.', error);
         onYNABWriteError('The sync failed', error);
@@ -423,6 +449,8 @@ function App() {
             failedLog.error,
             'The list of updates says what to do.',
           );
+        } else {
+          setTransactions(null);
         }
       } catch (error: unknown) {
         console.error('📡❌ Error undoing the YNAB label sync.', error);

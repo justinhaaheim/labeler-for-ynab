@@ -3,10 +3,13 @@ import type {FakeRequest} from './testUtils/fakeYnab';
 
 import {API} from 'ynab';
 
-import {undoSyncLabelsToYnab} from './Sync';
+import {matchLabels} from './matchLabels';
+import {syncLabelsToYnab, undoSyncLabelsToYnab} from './Sync';
 import {installFakeYnab, makeFakeTransaction} from './testUtils/fakeYnab';
 import {
   fetchMatchAndSync,
+  fetchTransactions,
+  FILTER_NOTHING,
   makeLabel,
   makeSplitLabel,
 } from './testUtils/labelTestUtils';
@@ -172,7 +175,11 @@ describe('sync and undo of a split', () => {
 describe('two syncs that changed the same transaction', () => {
   it('can both be undone, the newest one first', async () => {
     const ynab = installFakeYnab([makeFakeTransaction({memo: 'my own note'})]);
-    const first = await fetchMatchAndSync(ynabAPI, [makeLabel()]);
+    const first = await fetchMatchAndSync(ynabAPI, [
+      makeLabel({
+        memo: [{flexShrink: 1, onOverflow: 'truncate', value: 'Lamp'}],
+      }),
+    ]);
     const second = await fetchMatchAndSync(ynabAPI, [makeSplitLabel()]);
 
     // This replaces the transaction with a copy, which has another id
@@ -180,7 +187,7 @@ describe('two syncs that changed the same transaction', () => {
     expect(ynab.getTransactions()).toMatchObject([
       {
         id: 'created-1',
-        memo: 'my own note ✳️ Garden hose',
+        memo: 'my own note ✳️ Lamp',
         subtransactions: [],
       },
     ]);
@@ -559,5 +566,96 @@ describe('a file with an order whose transaction is already split', () => {
     expect(syncLog.logs.map((log) => log.transactionID)).toEqual(['t2']);
     expect(ynab.getTransactions()[0]).toEqual(splitBefore);
     expect(ynab.getTransactions()[1]?.memo).toBe('✳️ Garden hose');
+  });
+});
+
+describe('changes in YNAB after the page read the transactions', () => {
+  it.each([
+    ['the memo', {memo: 'written on the phone'}],
+    ['approved', {approved: true}],
+    ['the category', {category_id: 'category-8'}],
+    ['the amount', {amount: -26000}],
+    ['deleted', {deleted: true}],
+  ])('stop a sync before it writes anything: %s', async (_name, changes) => {
+    const ynab = installFakeYnab([
+      makeFakeTransaction(),
+      makeFakeTransaction({amount: -30000, id: 't2'}),
+    ]);
+    const finalizedMatches = matchLabels({
+      filterConfig: FILTER_NOTHING,
+      labels: [makeLabel(), makeLabel({amount: -30, id: 'order-2'})],
+      prefix: '',
+      transactions: await fetchTransactions(ynabAPI),
+      useOldRules: false,
+    });
+    ynab.updateTransaction('t1', changes);
+    const before = structuredClone(ynab.getTransactions());
+
+    const config = {
+      accountID: 'account-1',
+      budgetID: 'budget-1',
+      finalizedMatches,
+      ynabAPI,
+    };
+    expect(await syncLabelsToYnab(config)).toEqual({
+      changedCount: 1,
+      type: 'changed-in-ynab',
+    });
+    expect(ynab.getTransactions()).toEqual(before);
+    expect(ynab.requests.some(({method}) => method === 'PATCH')).toBe(false);
+  });
+
+  it.each([
+    ['a memo', makeLabel()],
+    ['a split', makeSplitLabel()],
+  ])('are kept by an undo: words added to %s', async (_name, label) => {
+    const ynab = installFakeYnab([makeFakeTransaction({memo: 'my own note'})]);
+    const syncLog = await fetchMatchAndSync(ynabAPI, [label]);
+    ynab.updateTransaction('t1', {
+      memo: 'my own note ✳️ Garden hose, for the back yard',
+    });
+
+    const undoLog = await undo([syncLog]);
+    expect(ynab.getTransactions()).toMatchObject([
+      {memo: 'my own note , for the back yard', subtransactions: []},
+    ]);
+
+    // The undo of the undo puts back what was there
+    await undo([syncLog, undoLog]);
+    expect(ynab.getTransactions()[0]?.memo).toBe(
+      'my own note ✳️ Garden hose, for the back yard',
+    );
+  });
+
+  it('do not stop the undo of the other transactions', async () => {
+    const ynab = installFakeYnab([
+      makeFakeTransaction({id: 't1'}),
+      makeFakeTransaction({amount: -30000, id: 't2'}),
+      makeFakeTransaction({amount: -35000, id: 't3'}),
+    ]);
+    const syncLog = await fetchMatchAndSync(ynabAPI, [
+      makeLabel({id: 'order-1'}),
+      makeLabel({amount: -30, id: 'order-2'}),
+      makeLabel({amount: -35, id: 'order-3'}),
+    ]);
+    ynab.updateTransaction('t1', {deleted: true});
+    ynab.updateTransaction('t2', {memo: 'all new'});
+
+    const undoLog = await undo([syncLog]);
+    expect(
+      undoLog.logs.map((log) => [log.transactionID, log.undoFailure]),
+    ).toEqual([
+      ['t3', undefined],
+      ['t1', 'original-gone'],
+      ['t2', 'label-not-found'],
+    ]);
+    expect(ynab.getTransactions().map((t) => t.memo)).toEqual([
+      'all new',
+      null,
+    ]);
+    // Nothing is left to do for this sync
+    expect(getUndoableUpdateIDs([syncLog, undoLog])).toEqual(
+      new Set([undoLog.updateID]),
+    );
   });
 });

@@ -186,3 +186,36 @@ describe('a transaction that should not get a label', () => {
     },
   );
 });
+
+describe('a second run with the same file', () => {
+  it.each([false, true])(
+    'never writes the same label twice (old rules: %s)',
+    (useOldRules) => {
+      const longLabel = makeLabel({
+        memo: [
+          {
+            flexShrink: 1,
+            onOverflow: 'truncate',
+            value: 'Garden hose '.repeat(30),
+          },
+        ],
+      });
+      for (const label of [makeLabel(), longLabel]) {
+        const run = (memo: string) =>
+          matchLabels({
+            filterConfig: FILTER_NOTHING,
+            labels: [label],
+            prefix: 'M',
+            transactions: [makeTransaction('t1', '2020-03-11', {memo})],
+            useOldRules,
+          })[0];
+
+        const first = run('my own note');
+        expect(first?.transactionMatch?.id).toBe('t1');
+        const second = run(first?.newMemo ?? '');
+        expect(second?.transactionMatch).toBeNull();
+        expect(second?.skippedTransaction?.id).toBe('t1');
+      }
+    },
+  );
+});

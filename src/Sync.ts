@@ -12,6 +12,7 @@ import {
 
 // import {CustomRateLimiter} from './CustomRateLimiter';
 import isNonNullable from './isNonNullable';
+import restoreMemo from './restoreMemo';
 import {
   getCurrentTransactionID,
   getLogsLeftToUndo,
@@ -57,15 +58,17 @@ export type UpdateLogChunkV1 = {
 export type UpdateMethod = 'delete-and-recreate' | 'update';
 
 /**
- * What the undo of a split left behind when it did not go through:
+ * What the undo of a transaction left behind when it did not go through:
  *
  * - nothing-changed: the split is in YNAB as it was
  * - copy-may-exist: the split is in YNAB, and YNAB did not say whether it made the copy
  * - original-not-deleted: both the split and its copy are in YNAB
- * - original-gone: the split was no longer in YNAB, so there is nothing to undo
+ * - original-gone: the transaction was no longer in YNAB, so there is nothing to undo
+ * - label-not-found: the memo was changed in YNAB, and the label is not in it any more
  */
 export type UndoFailure =
   | 'copy-may-exist'
+  | 'label-not-found'
   | 'nothing-changed'
   | 'original-gone'
   | 'original-not-deleted';
@@ -230,13 +233,69 @@ async function executeTransactionUpdatesAndUpdateUpdateLogs({
   return updateLogsFinalized;
 }
 
+/** What decides whether a transaction gets a label, and which one */
+const FIELDS_THAT_MATTER_FOR_A_LABEL = [
+  'amount',
+  'approved',
+  'category_id',
+  'cleared',
+  'date',
+  'memo',
+  'payee_id',
+] as const;
+
+function hasChangedInYnab(
+  seen: TransactionDetail,
+  current: TransactionDetail | undefined,
+): boolean {
+  return (
+    current == null ||
+    current.subtransactions.length !== seen.subtransactions.length ||
+    FIELDS_THAT_MATTER_FOR_A_LABEL.some(
+      (field) => (current[field] ?? null) !== (seen[field] ?? null),
+    )
+  );
+}
+
+function getEarliestDate(transactions: TransactionDetail[]): string {
+  return transactions
+    .map((t) => t.date)
+    .reduce((a, b) => (a < b ? a : b), '9999-12-31');
+}
+
+export type SyncResult =
+  | {changedCount: number; type: 'changed-in-ynab'}
+  | {type: 'synced'; updateLogs: UpdateLogChunkV1};
+
+/**
+ * Writes the labels, but only when the transactions are still as they were when
+ * the labels were matched to them. Otherwise it writes nothing.
+ */
 export async function syncLabelsToYnab({
   accountID,
   budgetID,
   ynabAPI,
   finalizedMatches,
-}: SyncConfig): Promise<UpdateLogChunkV1> {
+}: SyncConfig): Promise<SyncResult> {
   console.log('syncLabelsToYnab');
+
+  const matchedTransactions = finalizedMatches
+    .map((match) => match.transactionMatch)
+    .filter(isNonNullable);
+  const response = await ynabAPI.transactions.getTransactionsByAccount(
+    budgetID,
+    accountID,
+    getEarliestDate(matchedTransactions),
+  );
+  const currentTransactions = new Map(
+    response.data.transactions.map((t) => [t.id, t]),
+  );
+  const changedCount = matchedTransactions.filter((t) =>
+    hasChangedInYnab(t, currentTransactions.get(t.id)),
+  ).length;
+  if (changedCount > 0) {
+    return {changedCount, type: 'changed-in-ynab'};
+  }
 
   const saveTransactionsWithUpdateLogInProgress: Array<SaveTransactionWithUpdateLogInProgress> =
     finalizedMatches
@@ -300,13 +359,16 @@ export async function syncLabelsToYnab({
     });
 
   return {
-    _updateLogVersion: CURRENT_UPDATE_LOG_VERSION,
-    accountID,
-    budgetID,
-    logs: updateLogsFinalized,
-    timestamp: Date.now(),
-    type: 'sync',
-    updateID: uuidv4(),
+    type: 'synced',
+    updateLogs: {
+      _updateLogVersion: CURRENT_UPDATE_LOG_VERSION,
+      accountID,
+      budgetID,
+      logs: updateLogsFinalized,
+      timestamp: Date.now(),
+      type: 'sync',
+      updateID: uuidv4(),
+    },
   };
 }
 
@@ -368,7 +430,7 @@ async function getTransactionIfPresent(
 function getLookalikeIDs(
   transactions: TransactionDetail[],
   original: TransactionDetail,
-  previous: TransactionDetail,
+  copy: {lineCount: number; memo: string | null},
 ): string[] {
   return transactions
     .filter(
@@ -378,8 +440,8 @@ function getLookalikeIDs(
         t.amount === original.amount &&
         t.payee_id === original.payee_id &&
         t.import_id == null &&
-        (t.memo ?? '') === (previous.memo ?? '') &&
-        t.subtransactions.length === previous.subtransactions.length,
+        (t.memo ?? '') === (copy.memo ?? '') &&
+        t.subtransactions.length === copy.lineCount,
     )
     .map((t) => t.id);
 }
@@ -515,10 +577,19 @@ async function undoSyncStepViaDeleteAndRecreate({
       });
     }
 
+    // Keep what was written into the memo since the sync
+    const restored = restoreMemo({
+      current: original.memo,
+      previous: previousTransactionDetail.memo,
+      written: log.newTransactionDetail?.memo,
+    });
+    const memo = restored != null ? restored.memo : original.memo ?? null;
+    Object.assign(newTransactionUpdatesToApply, {memo});
+
     const lookalikeIDs = getLookalikeIDs(
       accountSnapshot.transactions,
       original,
-      previousTransactionDetail,
+      {lineCount: previousTransactionDetail.subtransactions.length, memo},
     );
 
     if (mayCopyExist) {
@@ -630,8 +701,6 @@ export async function undoSyncLabelsToYnab({
   const saveTransactionsWithUpdateLogInProgress: Array<SaveTransactionWithUpdateLogInProgress> =
     [];
 
-  const splitLogsToUndo: UpdateLogEntryV1[] = [];
-
   const earlierUndoLogs = getUndoLogsOfUpdate(
     updateLogChunk,
     allUpdateLogChunks,
@@ -645,75 +714,15 @@ export async function undoSyncLabelsToYnab({
   const remainingServerRequestsAtStart =
     await getRemainingServerRequests(ynabAPI);
 
-  logsToUndo.forEach((log) => {
-    if (
-      log.newTransactionDetail == null ||
-      log.transactionUpdatesApplied == null
-    ) {
-      return;
-    }
+  const isSplitUndo = (log: UpdateLogEntryV1) =>
+    log.transactionUpdatesApplied?.subtransactions != null;
+  const splitLogsToUndo = logsToUndo.filter(isSplitUndo);
+  const memoLogsToUndo = logsToUndo.filter((log) => !isSplitUndo(log));
 
-    const {changes: _changes, keysChanged} =
-      getActualChangesFromSaveTransaction(log.transactionUpdatesApplied);
-
-    if (keysChanged.includes('subtransactions')) {
-      splitLogsToUndo.push(log);
-      return;
-    }
-
-    /**
-     * If all we changed was the memo, then let's simply re-write over the memo
-     */
-    if (
-      log.transactionUpdatesApplied != null &&
-      log.transactionUpdatesApplied.subtransactions == null
-    ) {
-      /**
-       * NOTE: There's some type coercion going on here, because
-       * we don't *actually* know that previousTransactionDetail[key] is the
-       * correct type to assign to SaveTransactionWithIdOrImportId[key]. But it
-       * should be, so let's not worry about it.
-       */
-      const newTransactionUpdatesToApply =
-        keysChanged.reduce<SaveTransactionWithIdOrImportId>(
-          (acc, currentKey) => ({
-            ...acc,
-            // Get the value from the previous transaction detail so we know what to change it back to
-            [currentKey]: getValueToRestore(log, currentKey),
-          }),
-          {},
-        );
-
-      const transactionID = getCurrentTransactionID(
-        log.transactionID,
-        allUpdateLogChunks,
-      );
-      newTransactionUpdatesToApply.id = transactionID;
-
-      const updateLogInProgress: UpdateLogEntryInProgressV1 = {
-        label: log.label,
-        previousTransactionDetail: log.newTransactionDetail,
-        transactionID,
-        transactionUpdatesApplied: newTransactionUpdatesToApply,
-        updateMethod: 'update',
-      };
-
-      saveTransactionsWithUpdateLogInProgress.push({
-        saveTransaction: newTransactionUpdatesToApply,
-        updateLogInProgress,
-      });
-
-      return;
-    }
-  });
-
-  // One request for all memos, and one to read the account before the splits
-  const requestsForMemos =
-    saveTransactionsWithUpdateLogInProgress.length > 0 ? 1 : 0;
-  const requestsForSnapshot = splitLogsToUndo.length > 0 ? 1 : 0;
+  // One request to read the account, and one for all memos
+  const requestsForMemos = memoLogsToUndo.length > 0 ? 1 : 0;
   const requestsToStart =
-    requestsForSnapshot +
-    (requestsForMemos > 0 ? requestsForMemos : REQUESTS_PER_SPLIT_UNDO);
+    1 + (requestsForMemos > 0 ? requestsForMemos : REQUESTS_PER_SPLIT_UNDO);
 
   if (
     remainingServerRequestsAtStart != null &&
@@ -725,20 +734,79 @@ export async function undoSyncLabelsToYnab({
   }
 
   // Before anything is changed, so that a failure here leaves everything as it was
+  const sinceDate = getEarliestDate(
+    logsToUndo.map((log) => log.previousTransactionDetail),
+  );
+  const response = await ynabAPI.transactions.getTransactionsByAccount(
+    budgetID,
+    accountID,
+    sinceDate,
+  );
   const accountSnapshot: AccountSnapshot = {
     accountID,
-    sinceDate: splitLogsToUndo
-      .map((log) => log.previousTransactionDetail.date)
-      .reduce((a, b) => (a < b ? a : b), '9999-12-31'),
-    transactions: [],
+    sinceDate,
+    transactions: response.data.transactions,
   };
-  if (splitLogsToUndo.length > 0) {
-    const response = await ynabAPI.transactions.getTransactionsByAccount(
-      budgetID,
-      accountID,
-      accountSnapshot.sinceDate,
+
+  const memoLogsThatFailed: UpdateLogEntryV1[] = [];
+
+  for (const log of memoLogsToUndo) {
+    const writtenDetail = nullthrows(log.newTransactionDetail);
+    const transactionID = getCurrentTransactionID(
+      log.transactionID,
+      allUpdateLogChunks,
     );
-    accountSnapshot.transactions = response.data.transactions;
+    const current =
+      accountSnapshot.transactions.find((t) => t.id === transactionID) ??
+      // It can have another account or date by now
+      (await getTransactionIfPresent(ynabAPI, budgetID, transactionID));
+
+    // Take out only the label, and keep what was written into the memo since
+    const restored =
+      current == null
+        ? null
+        : restoreMemo({
+            current: current.memo,
+            previous: log.previousTransactionDetail.memo,
+            written: writtenDetail.memo,
+          });
+
+    if (current == null || restored == null) {
+      // One transaction that YNAB does not know would stop the whole request
+      memoLogsThatFailed.push({
+        error: new Error(
+          current == null
+            ? 'The transaction is no longer in YNAB.'
+            : 'The label is not in the memo any more.',
+        ),
+        label: log.label,
+        newTransactionDetail: null,
+        previousTransactionDetail: writtenDetail,
+        transactionID,
+        transactionUpdatesApplied: null,
+        undoFailure: current == null ? 'original-gone' : 'label-not-found',
+        updateMethod: 'update',
+        updateSucceeded: false,
+      });
+      continue;
+    }
+
+    const saveTransaction: SaveTransactionWithIdOrImportId = {
+      id: transactionID,
+    };
+    // Null clears the memo. The type of the library does not know that
+    Object.assign(saveTransaction, {memo: restored.memo});
+
+    saveTransactionsWithUpdateLogInProgress.push({
+      saveTransaction,
+      updateLogInProgress: {
+        label: log.label,
+        previousTransactionDetail: {...writtenDetail, memo: current.memo},
+        transactionID,
+        transactionUpdatesApplied: saveTransaction,
+        updateMethod: 'update',
+      },
+    });
   }
 
   console.debug(
@@ -763,7 +831,7 @@ export async function undoSyncLabelsToYnab({
   let requestsLeft =
     remainingServerRequestsAtStart == null
       ? null
-      : remainingServerRequestsAtStart - requestsForMemos - requestsForSnapshot;
+      : remainingServerRequestsAtStart - requestsForMemos - 1;
   let stoppedEarlyReason: string | null = null;
 
   const getEarlierAttempts = (log: UpdateLogEntryV1) =>
@@ -809,6 +877,7 @@ export async function undoSyncLabelsToYnab({
 
   const undoUpdateLogsCombined = [
     ...finalizedUndoUpdateLogsFromUpdates,
+    ...memoLogsThatFailed,
     ...undoLogsFromDeleteAndRecreateActions,
   ];
 

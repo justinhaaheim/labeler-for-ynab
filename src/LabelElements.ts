@@ -362,6 +362,18 @@ export function renderFinalizedMatches({
     const transactionMemo = transactionMatch.memo ?? '';
     const newMemo = renderMemo(transactionMemo);
 
+    // Never write the same label twice, whatever the filters say
+    const separatorPosition = transactionMemo.lastIndexOf(
+      SEPARATOR_BEFORE_LABEL,
+    );
+    if (
+      separatorPosition !== -1 &&
+      renderMemo(transactionMemo.slice(0, separatorPosition)) ===
+        transactionMemo.trim()
+    ) {
+      return skip('The transaction already has this label.');
+    }
+
     // Whatever has to be shortened, it is never the memo that was there before
     const memoBeforeLabel = renderLabelNoLimit(
       getElementsBeforeLabel(transactionMemo),
