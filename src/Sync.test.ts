@@ -10,6 +10,7 @@ import {
   makeLabel,
   makeSplitLabel,
 } from './testUtils/labelTestUtils';
+import {getUndoableUpdateIDs} from './UndoState';
 
 const ynabAPI = new API('not-a-real-token');
 
@@ -103,6 +104,29 @@ describe('sync and undo of a split', () => {
     await undo([syncLog]);
     expect(ynab.getTransactions()).toMatchObject([
       {category_id: 'category-7', memo: null, subtransactions: []},
+    ]);
+  });
+
+  it('restores only the memo of a split that was joined by hand', async () => {
+    const ynab = installFakeYnab([makeFakeTransaction({memo: 'my own note'})]);
+    const syncLog = await fetchMatchAndSync(ynabAPI, [makeSplitLabel()]);
+    ynab.updateTransaction('t1', {
+      category_id: 'category-8',
+      subtransactions: [],
+    });
+
+    const undoLog = await undo([syncLog]);
+    expect(undoLog.logs[0]).toMatchObject({
+      transactionID: 't1',
+      updateSucceeded: true,
+    });
+    expect(ynab.getTransactions()).toMatchObject([
+      {
+        category_id: 'category-8',
+        id: 't1',
+        import_id: 'YNAB:-25000:2020-03-10:1',
+        memo: 'my own note',
+      },
     ]);
   });
 
@@ -293,7 +317,7 @@ describe('undo of splits when something goes wrong', () => {
   it('does as many as the request limit allows, and the rest later', async () => {
     const {getAmounts, getSplitCount, syncLog, ynab} = await setUpThreeSplits();
 
-    // 5 left: enough for one split (3 requests), not for two
+    // 5 left: enough to read the account and undo one split (1 + 3), not two
     ynab.config.rateLimitHeader = '195/200';
     const firstTry = await undo([syncLog]);
     expect(firstTry.stoppedEarlyReason).toContain('in an hour');
@@ -303,6 +327,66 @@ describe('undo of splits when something goes wrong', () => {
     await undo([syncLog, firstTry], syncLog);
     expect(getAmounts()).toEqual(amounts);
     expect(getSplitCount()).toBe(0);
+  });
+
+  it('gets to the others when one of them always fails', async () => {
+    const {getAmounts, getSplitCount, syncLog, ynab} = await setUpThreeSplits();
+    ynab.config.failWith = ({body, method}) =>
+      method === 'POST' && body?.transaction?.amount === -25000 ? 500 : null;
+
+    const firstTry = await undo([syncLog]);
+    expect(getSplitCount()).toBe(3);
+
+    await undo([syncLog, firstTry], syncLog);
+    expect(getAmounts()).toEqual(amounts);
+    expect(getSplitCount()).toBe(1);
+  });
+
+  it('can complete the undo of an undo as well', async () => {
+    const {getAmounts, getSplitCount, syncLog, ynab} = await setUpThreeSplits();
+    const undoLog = await undo([syncLog]);
+    expect(getSplitCount()).toBe(0);
+
+    let deleteCount = 0;
+    ynab.config.failWith = (request) =>
+      isDelete(request) && ++deleteCount === 2 ? 500 : null;
+    const redoLog = await undo([syncLog, undoLog]);
+    expect(getAmounts()).toHaveLength(4);
+
+    ynab.config.failWith = undefined;
+    const updates = [syncLog, undoLog, redoLog];
+    expect(Array.from(getUndoableUpdateIDs(updates))).toEqual([
+      undoLog.updateID,
+    ]);
+    await undo(updates, undoLog);
+    expect(getAmounts()).toEqual(amounts);
+    expect(getSplitCount()).toBe(3);
+  });
+
+  it('does not take another purchase for the copy', async () => {
+    const {getSplitCount, syncLog, ynab} = await setUpThreeSplits();
+    // The same amount at the same shop on the same day, entered by hand
+    const {data} = await ynabAPI.transactions.createTransaction('budget-1', {
+      transaction: {
+        account_id: 'account-1',
+        amount: -25000,
+        date: '2020-03-10',
+        payee_id: 'payee-1',
+      },
+    });
+
+    // This create gets an error and makes no copy
+    ynab.config.failWith = (request) => (isCreate(request) ? 500 : null);
+    const firstTry = await undo([syncLog]);
+    ynab.config.failWith = undefined;
+
+    const secondTry = await undo([syncLog, firstTry], syncLog);
+    expect(secondTry.logs.every((log) => log.updateSucceeded)).toBe(true);
+    expect(getSplitCount()).toBe(0);
+    expect(ynab.getTransactions().map((t) => t.id)).toContain(
+      data.transaction?.id,
+    );
+    expect(ynab.getTransactions()).toHaveLength(4);
   });
 
   describe('the answer to the create is lost', () => {
@@ -325,13 +409,36 @@ describe('undo of splits when something goes wrong', () => {
         await setUpLostAnswer();
 
       const secondTry = await undo([syncLog, firstTry], syncLog);
+      // The one that failed before comes last
       expect(secondTry.logs.map((log) => log.undoFailure)).toEqual([
+        undefined,
+        undefined,
         'copy-may-exist',
-        undefined,
-        undefined,
       ]);
       expect(getAmounts()).toEqual([-25000, ...amounts]);
       expect(getSplitCount()).toBe(1);
+    });
+
+    it('remembers it when the second try cannot even read', async () => {
+      const {firstTry, getAmounts, syncLog, ynab} = await setUpLostAnswer();
+      ynab.config.failWith = ({method, path}) =>
+        method === 'GET' && path.endsWith('/t1') ? 400 : null;
+      const secondTry = await undo([syncLog, firstTry], syncLog);
+      ynab.config.failWith = undefined;
+      expect(secondTry.logs[2]?.undoFailure).toBe('copy-may-exist');
+
+      await undo([syncLog, firstTry, secondTry], syncLog);
+      expect(getAmounts()).toEqual([-25000, ...amounts]);
+    });
+
+    it('completes the undo when the copy was deleted by hand', async () => {
+      const {firstTry, getAmounts, getSplitCount, syncLog, ynab} =
+        await setUpLostAnswer();
+      ynab.updateTransaction('created-1', {deleted: true});
+
+      await undo([syncLog, firstTry], syncLog);
+      expect(getAmounts()).toEqual(amounts);
+      expect(getSplitCount()).toBe(0);
     });
 
     it('is done when the split was deleted by hand', async () => {
@@ -340,7 +447,7 @@ describe('undo of splits when something goes wrong', () => {
       ynab.updateTransaction('t1', {deleted: true});
 
       const secondTry = await undo([syncLog, firstTry], syncLog);
-      expect(secondTry.logs[0]?.undoFailure).toBe('original-gone');
+      expect(secondTry.logs[2]?.undoFailure).toBe('original-gone');
       expect(getAmounts()).toEqual(amounts);
       expect(getSplitCount()).toBe(0);
       await expect(

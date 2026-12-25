@@ -70,43 +70,45 @@ export function getCurrentTransactionID(
 }
 
 /**
- * Which updates offer Undo:
+ * Which updates offer Undo. There are two kinds of updates: a sync writes labels
+ * and an undo takes them out. (The undo of an undo writes them again.)
  *
- * - The newest one whose labels are still in YNAB. Older ones have to wait for
- *   it, because it may have changed the same transactions after them.
- * - The last update, when it is an undo. Undoing that writes the labels again.
+ * - An undo that is not complete has to be completed first, with the button of
+ *   the update that it undoes. Until then the undo itself cannot be undone.
+ * - Of the updates that wrote labels, only the newest one that is not undone.
+ *   It may have changed the same transactions after the older ones.
+ * - An undo, as long as nothing else was done after it.
  */
 export function getUndoableUpdateIDs(chunks: UpdateLogChunkV1[]): Set<string> {
   const chunksByID = new Map(chunks.map((c) => [c.updateID, c]));
-
-  // A sync writes labels, an undo takes them out, the undo of an undo writes them again
+  const getSource = (chunk: UpdateLogChunkV1) =>
+    chunk.revertSourceInfo == null
+      ? null
+      : chunksByID.get(chunk.revertSourceInfo.updateID) ?? null;
   const didWriteLabels = (chunk: UpdateLogChunkV1): boolean => {
-    if (chunk.revertSourceInfo == null) {
-      return true;
-    }
-    const source = chunksByID.get(chunk.revertSourceInfo.updateID);
-    return source != null && !didWriteLabels(source);
+    const source = getSource(chunk);
+    return source == null || !didWriteLabels(source);
   };
-
-  const canUndo = (chunk: UpdateLogChunkV1) =>
+  const isAnythingLeft = (chunk: UpdateLogChunkV1) =>
     getLogsLeftToUndo(chunk, chunks).length > 0;
 
-  const undoableUpdateIDs = new Set<string>();
-
-  const newestWithLabels = chunks
-    .slice()
-    .reverse()
-    .find((chunk) => didWriteLabels(chunk) && canUndo(chunk));
-  if (newestWithLabels != null) {
-    undoableUpdateIDs.add(newestWithLabels.updateID);
-  }
-
-  const lastChunk = chunks[chunks.length - 1];
-  if (lastChunk != null && !didWriteLabels(lastChunk) && canUndo(lastChunk)) {
-    undoableUpdateIDs.add(lastChunk.updateID);
-  }
-
-  return undoableUpdateIDs;
+  return new Set(
+    chunks
+      .filter((chunk, i) => {
+        const source = getSource(chunk);
+        if (
+          !isAnythingLeft(chunk) ||
+          (source != null && isAnythingLeft(source))
+        ) {
+          return false;
+        }
+        const laterChunks = chunks.slice(i + 1);
+        return didWriteLabels(chunk)
+          ? !laterChunks.some((c) => didWriteLabels(c) && isAnythingLeft(c))
+          : laterChunks.every((c) => getSource(c) === chunk);
+      })
+      .map((chunk) => chunk.updateID),
+  );
 }
 
 function didSplitTransactions(chunk: UpdateLogChunkV1): boolean {
@@ -150,18 +152,22 @@ export function getUpdateMessages(
   allChunks: UpdateLogChunkV1[],
 ): string[] {
   const sourceID = chunk.revertSourceInfo?.updateID;
-
-  const messages =
+  const laterTries =
     sourceID == null
       ? []
-      : [...chunk.logs.map(getUndoFailureMessage), chunk.stoppedEarlyReason];
+      : allChunks
+          .slice(allChunks.indexOf(chunk) + 1)
+          .filter((c) => c.revertSourceInfo?.updateID === sourceID);
 
-  // Once the undo was tried again, only the last try says what is left to do
-  const wasTriedAgain =
-    sourceID != null &&
-    allChunks
-      .slice(allChunks.indexOf(chunk) + 1)
-      .some((c) => c.revertSourceInfo?.updateID === sourceID);
+  // A message stays until a later try got to the same transaction
+  const triedAgainIDs = new Set(
+    laterTries.flatMap((c) =>
+      c.logs.map((log) => log.previousTransactionDetail.id),
+    ),
+  );
+  const failureMessages = chunk.logs
+    .filter((log) => !triedAgainIDs.has(log.previousTransactionDetail.id))
+    .map(getUndoFailureMessage);
 
   const copyMessage = !didSplitTransactions(chunk)
     ? null
@@ -169,7 +175,9 @@ export function getUpdateMessages(
     ? 'To undo a split, the transaction is replaced with a copy that has no import number from your bank.'
     : 'The new copies have no import number from your bank. If the same amount is imported within 10 days, check that YNAB did not merge the two.';
 
-  return [...(wasTriedAgain ? [] : messages), copyMessage].filter(
-    isNonNullable,
-  );
+  return [
+    ...failureMessages,
+    laterTries.length === 0 ? chunk.stoppedEarlyReason : null,
+    copyMessage,
+  ].filter(isNonNullable);
 }

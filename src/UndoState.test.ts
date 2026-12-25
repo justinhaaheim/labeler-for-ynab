@@ -77,13 +77,28 @@ describe('which updates offer Undo', () => {
     expect(getUndoable([syncA, syncB, undoB, redoB])).toEqual(['redo-B']);
   });
 
-  it('keeps offering it on a sync that is only partly undone', () => {
+  it('offers only the button that completes an undo that stopped halfway', () => {
     const partly = makeUpdate(
       'undo-A',
       [makeEntry('t1'), makeEntry('t2', {updateSucceeded: false})],
       'A',
     );
-    expect(getUndoable([syncA, partly])).toEqual(['A', 'undo-A']);
+    expect(getUndoable([syncA, partly])).toEqual(['A']);
+
+    const redoOfHalf = makeUpdate('redo-A', [makeEntry('t1')], 'undo-A');
+    expect(getUndoable([syncA, undoA, redoOfHalf])).toEqual(['undo-A']);
+
+    // Something newer goes first again
+    expect(getUndoable([syncA, partly, syncB])).toEqual(['B']);
+  });
+
+  it('offers a failed undo of an undo again', () => {
+    const failedRedo = makeUpdate(
+      'redo-A',
+      [makeEntry('t1', {updateSucceeded: false})],
+      'undo-A',
+    );
+    expect(getUndoable([syncA, undoA, failedRedo])).toEqual(['undo-A']);
   });
 
   it('does not offer it for an update in which nothing succeeded', () => {
@@ -139,5 +154,16 @@ describe('what the list of updates says', () => {
     expect(
       getUpdateMessages(failedUndo, [sync, failedUndo, secondTry]),
     ).toEqual([]);
+  });
+
+  it('keeps the message while a later try did not get to that transaction', () => {
+    const tryOfAnother = makeUpdate(
+      'undo-2',
+      [makeEntry('t2', {updateSucceeded: false})],
+      'A',
+    );
+    expect(
+      getUpdateMessages(failedUndo, [sync, failedUndo, tryOfAnother]),
+    ).toEqual([expect.stringContaining('twice now')]);
   });
 });
