@@ -10,13 +10,11 @@ import Typography from '@mui/joy/Typography';
 import React from 'react';
 
 import {getPrettyDateTimeStringWithSeconds} from './DateUtils';
-import isNonNullable from './isNonNullable';
 import {UPDATE_TYPE_PRETTY_STRING} from './Sync';
 import {
-  didSplitTransactions,
   getLogsLeftToUndo,
   getUndoableUpdateIDs,
-  getUndoFailureMessage,
+  getUpdateMessages,
 } from './UndoState';
 
 type Props = {
@@ -47,16 +45,6 @@ export default function UpdateLogList({
         const isPartlyUndone =
           leftToUndoCount > 0 && leftToUndoCount < succeededCount;
 
-        const messages = [
-          ...chunk.logs.map(getUndoFailureMessage),
-          chunk.stoppedEarlyReason,
-          didSplitTransactions(chunk)
-            ? chunk.revertSourceInfo == null
-              ? 'To undo a split, the transaction is replaced with a copy that has no import number from your bank.'
-              : 'The new copies have no import number from your bank. If the same amount is imported within 10 days, check that YNAB did not merge the two.'
-            : null,
-        ].filter(isNonNullable);
-
         return (
           <React.Fragment key={chunk.updateID}>
             <ListItem key={chunk.updateID}>
@@ -77,7 +65,7 @@ export default function UpdateLogList({
                   <Typography level="body-sm">{`${leftToUndoCount} not undone yet`}</Typography>
                 )}
 
-                {messages.map((message) => (
+                {getUpdateMessages(chunk, updateChunks).map((message) => (
                   <Typography key={message} level="body-sm">
                     {message}
                   </Typography>

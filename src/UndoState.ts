@@ -4,6 +4,7 @@ import * as ynab from 'ynab';
 
 import {getFormattedAmount} from './Currency';
 import exhaustivenessCheck from './exhaustivenessCheck';
+import isNonNullable from './isNonNullable';
 import {getYNABErrorMessage} from './YnabHelpers';
 
 /** The entries of every undo of this update, from the oldest to the newest */
@@ -108,14 +109,14 @@ export function getUndoableUpdateIDs(chunks: UpdateLogChunkV1[]): Set<string> {
   return undoableUpdateIDs;
 }
 
-export function didSplitTransactions(chunk: UpdateLogChunkV1): boolean {
+function didSplitTransactions(chunk: UpdateLogChunkV1): boolean {
   return chunk.logs.some(
     (log) => log.transactionUpdatesApplied?.subtransactions != null,
   );
 }
 
 /** What the user has to know or do about a transaction whose undo did not go through */
-export function getUndoFailureMessage(log: UpdateLogEntryV1): string | null {
+function getUndoFailureMessage(log: UpdateLogEntryV1): string | null {
   if (log.undoFailure == null) {
     return null;
   }
@@ -141,4 +142,34 @@ export function getUndoFailureMessage(log: UpdateLogEntryV1): string | null {
     default:
       return exhaustivenessCheck(log.undoFailure);
   }
+}
+
+/** What the list of updates says about one update */
+export function getUpdateMessages(
+  chunk: UpdateLogChunkV1,
+  allChunks: UpdateLogChunkV1[],
+): string[] {
+  const sourceID = chunk.revertSourceInfo?.updateID;
+
+  const messages =
+    sourceID == null
+      ? []
+      : [...chunk.logs.map(getUndoFailureMessage), chunk.stoppedEarlyReason];
+
+  // Once the undo was tried again, only the last try says what is left to do
+  const wasTriedAgain =
+    sourceID != null &&
+    allChunks
+      .slice(allChunks.indexOf(chunk) + 1)
+      .some((c) => c.revertSourceInfo?.updateID === sourceID);
+
+  const copyMessage = !didSplitTransactions(chunk)
+    ? null
+    : sourceID == null
+    ? 'To undo a split, the transaction is replaced with a copy that has no import number from your bank.'
+    : 'The new copies have no import number from your bank. If the same amount is imported within 10 days, check that YNAB did not merge the two.';
+
+  return [...(wasTriedAgain ? [] : messages), copyMessage].filter(
+    isNonNullable,
+  );
 }

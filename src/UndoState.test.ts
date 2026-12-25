@@ -1,7 +1,7 @@
 import type {UpdateLogChunkV1, UpdateLogEntryV1} from './Sync';
 import type {TransactionDetail} from 'ynab';
 
-import {getUndoableUpdateIDs, getUndoFailureMessage} from './UndoState';
+import {getUndoableUpdateIDs, getUpdateMessages} from './UndoState';
 
 const transaction: TransactionDetail = {
   account_id: 'account-1',
@@ -110,16 +110,34 @@ describe('which updates offer Undo', () => {
   });
 });
 
-describe('getUndoFailureMessage', () => {
-  it('names the transaction and says what to do', () => {
-    expect(getUndoFailureMessage(makeEntry('t1'))).toBeNull();
-    expect(
-      getUndoFailureMessage(
+describe('what the list of updates says', () => {
+  const sync = makeUpdate('A', [makeEntry('t1')]);
+  const failedUndo: UpdateLogChunkV1 = {
+    ...makeUpdate(
+      'undo-1',
+      [
         makeEntry('t1', {
           undoFailure: 'original-not-deleted',
           updateSucceeded: false,
         }),
-      ),
-    ).toMatch(/^2020-03-10, Target, -\$25\.00: .* twice now/);
+      ],
+      'A',
+    ),
+    stoppedEarlyReason: 'The undo stopped.',
+  };
+
+  it('names the transaction and says what to do', () => {
+    expect(getUpdateMessages(sync, [sync, failedUndo])).toEqual([]);
+    expect(getUpdateMessages(failedUndo, [sync, failedUndo])).toEqual([
+      expect.stringMatching(/^2020-03-10, Target, -\$25\.00: .* twice now/),
+      'The undo stopped.',
+    ]);
+  });
+
+  it('stops asking for a new try once there was one', () => {
+    const secondTry = makeUpdate('undo-2', [makeEntry('t1')], 'A');
+    expect(
+      getUpdateMessages(failedUndo, [sync, failedUndo, secondTry]),
+    ).toEqual([]);
   });
 });
