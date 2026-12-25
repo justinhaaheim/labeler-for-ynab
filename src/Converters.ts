@@ -65,7 +65,8 @@ const YEAR_IN_MS = DAY_IN_MS * 365.25;
 // const PAST_DATE_DISTANCE_LIMIT = YEAR_IN_MS * 20;
 
 const MAX_DISTANCE_FROM_CLOSE_DATE = YEAR_IN_MS / 2;
-const AMAZON_HARDCODED_RETURN_DATE_WINDOW_MS = DAY_IN_MS * 61;
+// Returns of holiday orders are accepted until the end of January, and the refund comes some days later
+const AMAZON_REFUND_WINDOW_MS = DAY_IN_MS * 120;
 
 function getDateDistance(d1: Date, d2: Date) {
   return Math.abs(+d1 - +d2);
@@ -88,7 +89,10 @@ function getBestDatesInOrderFromStrings(
   closeDate: Date,
 ): DateCandidateWithPosition[] {
   // TODO: No need to parse these to numbers. I should keep them as dates
-  const possibleDateNumbers = substrings.map((s) => Date.parse(s));
+  const possibleDateNumbers = substrings.map((s) =>
+    // A date like 2020-03-10 is read as UTC, which is the day before in America
+    Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T00:00` : s),
+  );
 
   const dateCandidates = possibleDateNumbers
     .map((n) => (isNaN(n) ? null : new Date(n)))
@@ -309,7 +313,7 @@ export function getLabelsFromAmazonOrders(
           ],
           metaData: {
             dateRangeEnd: new Date(
-              Date.now() + AMAZON_HARDCODED_RETURN_DATE_WINDOW_MS,
+              parsedDate.getTime() + AMAZON_REFUND_WINDOW_MS,
             ),
           },
           payee: AMAZON_PAYEE_NAME,

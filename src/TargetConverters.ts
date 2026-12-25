@@ -786,5 +786,11 @@ export function getLabelsFromTargetOrderData(
     transactions.map((t) => ({...t, memo: renderLabel(t.memo, 200)})),
   );
 
-  return transactions;
+  // The same invoice can be in the file more than once
+  const seenInvoiceIDs = new Set<string>();
+  return transactions.filter((t) => {
+    const isFirst = !seenInvoiceIDs.has(t.id);
+    seenInvoiceIDs.add(t.id);
+    return isFirst;
+  });
 }

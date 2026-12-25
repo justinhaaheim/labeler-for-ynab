@@ -1,21 +1,22 @@
 import {getLabelsFromAmazonOrders} from './Converters';
 import {renderStandardTransactionFromLabelElements} from './LabelElements';
 import {getParsedLabelsFromFile} from './LabelParser';
+import {getMatchCandidatesForAllLabels} from './Matching';
 
 const HEADER =
   'order id,order url,items,to,date,total,shipping,shipping refund,gift,tax,refund,payments';
 const URL_LONG =
-  'https://www.amazon.com/gp/your-account/order-details/ref=x?ie=UTF8&orderID=000-0000000-0000001';
+  'https://www.amazon.com/gp/your-account/order-details/ref=x?ie=UTF8&orderID=000-0000000-0000007';
 const URL_SHORT =
-  'https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000001';
+  'https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000007';
 
-const makeRow = ({url = URL_LONG, refund = ''} = {}) =>
-  `000-0000000-0000001,${url},Garden hose; ,A B,2020-03-10,25.00,0,0,0,0,${refund},`;
+const makeRow = ({url = URL_LONG, refund = '', payments = ''} = {}) =>
+  `000-0000000-0000007,${url},Garden hose; ,A B,2020-03-10,25.00,0,0,0,0,${refund},${payments}`;
 
-function getMemos(
+function getLabels(
   csv: string,
   options: Partial<Parameters<typeof getLabelsFromAmazonOrders>[1]> = {},
-): string[] {
+) {
   const parsed = getParsedLabelsFromFile(csv);
   if (parsed._type !== 'amazon') {
     throw new Error('The file was not read as an Amazon file');
@@ -25,7 +26,13 @@ function getMemos(
     linkType: 'plain',
     shortenLinks: true,
     ...options,
-  }).map((label) => renderStandardTransactionFromLabelElements(label).memo);
+  });
+}
+
+function getMemos(...args: Parameters<typeof getLabels>): string[] {
+  return getLabels(...args).map(
+    (label) => renderStandardTransactionFromLabelElements(label).memo,
+  );
 }
 
 describe('labels from an Amazon file', () => {
@@ -57,4 +64,36 @@ describe('labels from an Amazon file', () => {
       expect(getMemos(`${HEADER}\n${makeRow()}${ending}`)).toHaveLength(1);
     },
   );
+
+  it('keeps the day of a charge, however it is written', () => {
+    const getDate = (date: string) =>
+      getLabels(
+        `${HEADER}\n${makeRow({
+          payments: `"Visa ending in 0000: ${date}: $25.00; "`,
+        })}`,
+      )[0]?.date;
+    expect(getDate('2020-03-11')).toBe('2020-03-11');
+    expect(getDate('March 11, 2020')).toBe('2020-03-11');
+  });
+
+  it('expects a refund within 120 days of the order', () => {
+    const labels = getLabels(`${HEADER}\n${makeRow({refund: '5.00'})}`);
+    const refund = labels.filter((label) => label.id.endsWith('__return'));
+    const findRefund = (date: string) =>
+      getMatchCandidatesForAllLabels(refund, [
+        {
+          account_id: 'account-1',
+          account_name: 'Test Card',
+          amount: 5000,
+          approved: false,
+          cleared: 'cleared',
+          date,
+          deleted: false,
+          id: 't1',
+          subtransactions: [],
+        },
+      ])[0]?.candidates.length;
+    expect(findRefund('2020-06-20')).toBe(1);
+    expect(findRefund('2020-08-20')).toBe(0);
+  });
 });
