@@ -692,3 +692,82 @@ describe('changes in YNAB after the page read the transactions', () => {
     );
   });
 });
+
+describe('a sync whose answer is lost', () => {
+  const labels = [makeLabel(), makeSplitLabel({amount: -30, id: 'order-2'})];
+  const isUpdate = ({method}: FakeRequest) => method === 'PATCH';
+  const isListAfter = (ynab: {requests: FakeRequest[]}, request: FakeRequest) =>
+    request.path.endsWith('/transactions') &&
+    request.method === 'GET' &&
+    ynab.requests.some(isUpdate);
+
+  const setUp = () => {
+    const ynab = installFakeYnab([
+      makeFakeTransaction({memo: 'my own note'}),
+      makeFakeTransaction({amount: -30000, id: 't2'}),
+    ]);
+    return {before: structuredClone(ynab.getTransactions()), ynab};
+  };
+
+  it('is recorded by what is in YNAB, and can be undone', async () => {
+    const {ynab} = setUp();
+    ynab.config.failWith = (request) =>
+      isUpdate(request) ? 'answer-lost' : null;
+    const syncLog = await fetchMatchAndSync(ynabAPI, labels);
+    ynab.config.failWith = undefined;
+
+    expect(syncLog.logs.map((log) => log.updateSucceeded)).toEqual([
+      true,
+      true,
+    ]);
+    expect(syncLog.stoppedEarlyReason).toBeUndefined();
+
+    await undo([syncLog]);
+    expect(ynab.getTransactions().map((t) => t.memo)).toEqual([
+      'my own note',
+      null,
+    ]);
+    expect(
+      ynab.getTransactions().every((t) => t.subtransactions.length === 0),
+    ).toBe(true);
+  });
+
+  it('is an error when YNAB saved nothing', async () => {
+    const {before, ynab} = setUp();
+    ynab.config.failWith = (request) =>
+      isUpdate(request) ? 'network-error' : null;
+    await expect(fetchMatchAndSync(ynabAPI, labels)).rejects.toThrow();
+    expect(ynab.getTransactions()).toEqual(before);
+  });
+
+  it.each(['answer-lost', 'network-error'] as const)(
+    'can be undone when it is not known what was saved: %s',
+    async (failure) => {
+      const {ynab} = setUp();
+      ynab.config.failWith = (request) =>
+        isUpdate(request)
+          ? failure
+          : isListAfter(ynab, request)
+          ? 'network-error'
+          : null;
+      const syncLog = await fetchMatchAndSync(ynabAPI, labels);
+      ynab.config.failWith = undefined;
+
+      expect(syncLog.logs.map((log) => log.updateSucceeded)).toEqual([
+        false,
+        false,
+      ]);
+      expect(syncLog.stoppedEarlyReason).toContain('not known');
+      expect(getUndoableUpdateIDs([syncLog])).toEqual(
+        new Set([syncLog.updateID]),
+      );
+
+      // Whether the labels were saved or not, the undo ends at the start
+      await undo([syncLog]);
+      const after = ynab.getTransactions();
+      expect(after.map((t) => t.amount).sort()).toEqual([-25000, -30000]);
+      expect(after.map((t) => t.memo)).toEqual(['my own note', null]);
+      expect(after.every((t) => t.subtransactions.length === 0)).toBe(true);
+    },
+  );
+});

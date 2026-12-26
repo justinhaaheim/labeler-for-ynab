@@ -439,7 +439,16 @@ function App() {
           ynabAPI: ynabApi,
         });
         if (result.type === 'synced') {
+          const {stoppedEarlyReason} = result.updateLogs;
           setUpdateLogsList((prev) => [...prev, result.updateLogs]);
+          if (stoppedEarlyReason != null) {
+            setErrorToShow({
+              detail: stoppedEarlyReason,
+              title: 'YNAB did not confirm the sync',
+            });
+            // Reading the transactions has just failed as well
+            return;
+          }
         } else {
           setErrorToShow({
             detail: `Changed in YNAB since this page read them: ${result.changedCount} of the matched transactions. The page now reads them again. Check the table, then press Sync again.`,

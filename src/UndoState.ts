@@ -38,7 +38,7 @@ export function getLogsLeftToUndo(
 
   return chunk.logs.filter(
     (log) =>
-      log.updateSucceeded &&
+      (log.updateSucceeded || log.isOutcomeUnknown === true) &&
       log.newTransactionDetail != null &&
       log.transactionUpdatesApplied != null &&
       !settledTransactionIDs.has(log.transactionID),

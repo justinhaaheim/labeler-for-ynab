@@ -10,7 +10,6 @@ import {
   type TransactionDetail,
 } from 'ynab';
 
-// import {CustomRateLimiter} from './CustomRateLimiter';
 import isNonNullable from './isNonNullable';
 import restoreMemo from './restoreMemo';
 import {
@@ -23,6 +22,7 @@ import {
   isNotFoundByYNAB,
   isRefusedByYNAB,
   isRefusedForThisTransaction,
+  mayHaveBeenSaved,
 } from './YnabHelpers';
 
 export const YNAB_MAX_MEMO_LENGTH = 200;
@@ -75,6 +75,8 @@ export type UndoFailure =
 
 export type UpdateLogEntryV1 = {
   error?: Error;
+  /** YNAB did not confirm the change, and the transaction could not be read afterwards */
+  isOutcomeUnknown?: boolean;
   label: LabelElement[] | null;
   /** With copy-may-exist: what looked like the copy before it was created, so is not it */
   lookalikeIDsBeforeCreate?: string[];
@@ -265,6 +267,61 @@ function getEarliestDate(transactions: TransactionDetail[]): string {
     .reduce((a, b) => (a < b ? a : b), '9999-12-31');
 }
 
+/**
+ * Find out what a sync did when its answer was lost. Null when it did nothing.
+ * When YNAB cannot be read either, the entries say that the outcome is unknown.
+ * An undo reads each transaction first, so it is safe for those as well.
+ */
+async function settleSyncWithoutAnswer({
+  accountID,
+  budgetID,
+  updateLogsInProgress,
+  ynabAPI,
+}: {
+  accountID: string;
+  budgetID: string;
+  updateLogsInProgress: UpdateLogEntryInProgressV1[];
+  ynabAPI: API;
+}): Promise<UpdateLogEntryV1[] | null> {
+  let currentTransactions: Map<string, TransactionDetail>;
+  try {
+    const response = await ynabAPI.transactions.getTransactionsByAccount(
+      budgetID,
+      accountID,
+      getEarliestDate(
+        updateLogsInProgress.map((log) => log.previousTransactionDetail),
+      ),
+    );
+    currentTransactions = new Map(
+      response.data.transactions.map((t) => [t.id, t]),
+    );
+  } catch (error) {
+    console.error('The outcome of the sync could not be read', error);
+    return updateLogsInProgress.map((log) => ({
+      ...log,
+      isOutcomeUnknown: true,
+      // As it is if the change was saved
+      newTransactionDetail: {
+        ...log.previousTransactionDetail,
+        memo: log.transactionUpdatesApplied?.memo,
+      },
+      updateSucceeded: false,
+    }));
+  }
+
+  const logs = updateLogsInProgress.map((log) => {
+    const current = currentTransactions.get(log.transactionID) ?? null;
+    return {
+      ...log,
+      newTransactionDetail: current,
+      updateSucceeded:
+        current != null &&
+        (current.memo ?? '') === (log.transactionUpdatesApplied?.memo ?? ''),
+    };
+  });
+  return logs.some((log) => log.updateSucceeded) ? logs : null;
+}
+
 export type SyncResult =
   | {changedCount: number; type: 'changed-in-ynab'}
   | {type: 'synced'; updateLogs: UpdateLogChunkV1};
@@ -353,12 +410,38 @@ export async function syncLabelsToYnab({
     saveTransactionsWithUpdateLogInProgress,
   );
 
-  const updateLogsFinalized: UpdateLogEntryV1[] =
-    await executeTransactionUpdatesAndUpdateUpdateLogs({
+  let logs: UpdateLogEntryV1[];
+  let stoppedEarlyReason: string | null = null;
+  try {
+    logs = await executeTransactionUpdatesAndUpdateUpdateLogs({
       budgetID,
       saveTransactionsWithUpdateLogInProgress,
       ynabAPI,
     });
+  } catch (error) {
+    if (!mayHaveBeenSaved(error)) {
+      throw error;
+    }
+    // There was no answer, but YNAB may have saved the labels. Without a record
+    // of them they could not be undone.
+    const settled = await settleSyncWithoutAnswer({
+      accountID,
+      budgetID,
+      updateLogsInProgress: saveTransactionsWithUpdateLogInProgress.map(
+        (s) => s.updateLogInProgress,
+      ),
+      ynabAPI,
+    });
+    if (settled == null) {
+      // Nothing was saved
+      throw error;
+    }
+    logs = settled;
+    if (logs.some((log) => log.isOutcomeUnknown)) {
+      stoppedEarlyReason =
+        'YNAB did not answer, so it is not known whether these labels were saved. Look in YNAB. Undo takes out the ones that were.';
+    }
+  }
 
   return {
     type: 'synced',
@@ -366,7 +449,8 @@ export async function syncLabelsToYnab({
       _updateLogVersion: CURRENT_UPDATE_LOG_VERSION,
       accountID,
       budgetID,
-      logs: updateLogsFinalized,
+      logs,
+      ...(stoppedEarlyReason != null ? {stoppedEarlyReason} : {}),
       timestamp: Date.now(),
       type: 'sync',
       updateID: uuidv4(),
