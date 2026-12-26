@@ -153,6 +153,15 @@ export default function InputFileUpload({
                 false,
               );
 
+              reader.addEventListener('error', () => {
+                if (chosenFileRef.current === f) {
+                  console.error('The file could not be read', reader.error);
+                  setFileError(
+                    'The browser could not read it. Is it still there?',
+                  );
+                }
+              });
+
               reader.readAsText(f);
 
               // We want the user to be able to reupload the same file. If we don't do this then onChange is never called if they upload the same file.

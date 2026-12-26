@@ -177,8 +177,31 @@ describe('several labels with the same amount', () => {
       expect.stringContaining('on the same day'),
     ]);
 
+    // Two labels of one day, and charges on two days: nothing says which is which
     const twoDays = [sameDay[0]!, makeTransaction('t2', '2020-03-12')];
-    expect(match(labels, twoDays).warnings).toEqual([]);
+    expect(match(labels, twoDays).warnings).toEqual([
+      expect.stringContaining('another label with this date'),
+      expect.stringContaining('another label with this date'),
+    ]);
+
+    // Two days and two charges: the age decides, without a warning
+    expect(
+      match([labels[0]!, makeLabelOf('B', '2020-03-11')], twoDays).warnings,
+    ).toEqual([]);
+  });
+
+  it('warns when another charge has the usual delay too, and no label', () => {
+    const label = [makeLabelOf('A', '2020-03-10')];
+    const near = makeTransaction('t1', '2020-03-10');
+    const {pairs, warnings} = match(label, [
+      near,
+      makeTransaction('t2', '2020-03-12'),
+    ]);
+    expect(pairs).toEqual({A: 't1'});
+    expect(warnings).toEqual([expect.stringContaining('has no label')]);
+    expect(
+      match(label, [near, makeTransaction('t2', '2020-03-18')]).warnings,
+    ).toEqual([]);
   });
 });
 

@@ -230,6 +230,15 @@ export function resolveBestMatchForLabels(
  */
 const USUAL_DELAY_IN_DAYS = 3;
 
+export function isUsualDelay(
+  labelDate: string,
+  transactionDate: string,
+): boolean {
+  // Rounded, because a date without a time can be read as local time or as UTC
+  const days = Math.round(getDaysAfter(transactionDate, labelDate));
+  return days >= 0 && days <= USUAL_DELAY_IN_DAYS;
+}
+
 /**
  * Give each label its transaction, when several of them have the same amount:
  *
@@ -248,12 +257,6 @@ export function resolveMatchesOldestLabelFirst(
     .sort((a, b) => getDaysAfter(a.label.date, b.label.date) || 0);
   const matches = new Map<MatchCandidate, TransactionDetail>();
   const matchedTransactionIDs = new Set<string>();
-
-  const isUsualDelay = (labelDate: string, transactionDate: string) => {
-    // Rounded, because a date without a time can be read as local time or as UTC
-    const days = Math.round(getDaysAfter(transactionDate, labelDate));
-    return days >= 0 && days <= USUAL_DELAY_IN_DAYS;
-  };
 
   for (const isOnlyUsualDelay of [true, false]) {
     for (const matchCandidate of labelsOldestFirst) {

@@ -13,7 +13,7 @@ import {
   makeLabel,
   makeSplitLabel,
 } from './testUtils/labelTestUtils';
-import {getUndoableUpdateIDs} from './UndoState';
+import {getUndoableUpdateIDs, getUpdateMessages} from './UndoState';
 
 const ynabAPI = new API('not-a-real-token');
 
@@ -770,4 +770,132 @@ describe('a sync whose answer is lost', () => {
       expect(after.every((t) => t.subtransactions.length === 0)).toBe(true);
     },
   );
+});
+
+/** What happens in YNAB or on the page between a failed undo and the next try */
+describe('something else happens before an undo is tried again', () => {
+  const lamp = makeSplitLabel({
+    id: 'order-2',
+    memo: [{flexShrink: 1, onOverflow: 'truncate', value: 'Lamp'}],
+  });
+
+  async function setUpFailedUndo(
+    method: 'DELETE' | 'POST',
+    failure: number | 'answer-lost',
+  ) {
+    const ynab = installFakeYnab([makeFakeTransaction({memo: 'my own note'})]);
+    const syncLog = await fetchMatchAndSync(ynabAPI, [makeSplitLabel()]);
+    ynab.config.failWith = (request) =>
+      request.method === method ? failure : null;
+    const firstTry = await undo([syncLog]);
+    ynab.config.failWith = undefined;
+    expect(ynab.getTransactions().map((t) => t.id)).toEqual([
+      't1',
+      'created-1',
+    ]);
+    return {firstTry, syncLog, ynab};
+  }
+
+  it.each([
+    ['DELETE', 500, 1],
+    // Whether the copy is the copy is not certain, so nothing is deleted
+    ['POST', 'answer-lost', 2],
+  ] as const)(
+    'another sync takes the copy, and is undone: %s %s',
+    async (method, failure, expectedCount) => {
+      const {firstTry, syncLog, ynab} = await setUpFailedUndo(method, failure);
+      const otherSync = await fetchMatchAndSync(ynabAPI, [lamp, lamp]);
+      expect(otherSync.logs.map((log) => log.transactionID)).toEqual([
+        'created-1',
+      ]);
+      const otherUndo = await undo([syncLog, firstTry, otherSync]);
+
+      const updates = [syncLog, firstTry, otherSync, otherUndo];
+      const secondTry = await undo(updates, syncLog);
+      expect(ynab.getTransactions()).toHaveLength(expectedCount);
+      expect(secondTry.logs.every((log) => log.updateSucceeded)).toBe(
+        expectedCount === 1,
+      );
+    },
+  );
+
+  it.each([
+    ['the memo', {memo: 'a gift'}],
+    ['the day', {date: '2020-03-12'}],
+    ['the payee', {payee_id: 'payee-2', payee_name: 'Gifts'}],
+  ])(
+    'the copy that nobody confirmed is changed: %s',
+    async (_name, changes) => {
+      const {firstTry, syncLog, ynab} = await setUpFailedUndo(
+        'POST',
+        'answer-lost',
+      );
+      ynab.updateTransaction('created-1', changes);
+
+      const secondTry = await undo([syncLog, firstTry], syncLog);
+      expect(secondTry.logs[0]?.undoFailure).toBe('copy-may-exist');
+      expect(ynab.getTransactions()).toHaveLength(2);
+    },
+  );
+
+  it('the split is changed: it is not deleted', async () => {
+    const {firstTry, syncLog, ynab} = await setUpFailedUndo('DELETE', 500);
+    const memo = 'my own note ✳️ Garden hose, with a warranty';
+    ynab.updateTransaction('t1', {memo});
+
+    const secondTry = await undo([syncLog, firstTry], syncLog);
+    expect(secondTry.logs[0]?.undoFailure).toBe('original-changed');
+    expect(ynab.getTransactions()[0]).toMatchObject({id: 't1', memo});
+
+    // The page says to delete it by hand. Then the undo is complete
+    ynab.updateTransaction('t1', {deleted: true});
+    const thirdTry = await undo([syncLog, firstTry, secondTry], syncLog);
+    expect(thirdTry.logs[0]?.updateSucceeded).toBe(true);
+    expect(ynab.getTransactions().map((t) => t.id)).toEqual(['created-1']);
+  });
+});
+
+describe('an undo that cannot do everything', () => {
+  it('says when a part of the label stays in the memo of a split', async () => {
+    const ynab = installFakeYnab([makeFakeTransaction({memo: 'my own note'})]);
+    const syncLog = await fetchMatchAndSync(ynabAPI, [makeSplitLabel()]);
+    ynab.updateTransaction('t1', {memo: 'my own note ✳️ Garden ho'});
+
+    const undoLog = await undo([syncLog]);
+    expect(ynab.getTransactions()).toMatchObject([
+      {memo: 'my own note ✳️ Garden ho', subtransactions: []},
+    ]);
+    expect(getUpdateMessages(undoLog, [syncLog, undoLog])[0]).toContain(
+      'part of the label',
+    );
+  });
+
+  it('undoes the splits when YNAB refuses the memos', async () => {
+    const ynab = installFakeYnab([
+      makeFakeTransaction({amount: -30000, id: 'memo'}),
+      makeFakeTransaction({id: 'split'}),
+    ]);
+    const syncLog = await fetchMatchAndSync(ynabAPI, [
+      makeLabel({amount: -30, id: 'order-2'}),
+      makeSplitLabel(),
+    ]);
+    ynab.config.failWith = ({method}) => (method === 'PATCH' ? 400 : null);
+    const firstTry = await undo([syncLog]);
+    expect(
+      firstTry.logs.map((log) => [log.updateSucceeded, log.undoFailure]),
+    ).toEqual([
+      [false, 'nothing-changed'],
+      [true, undefined],
+    ]);
+
+    // The memo is still there to be undone
+    ynab.config.failWith = undefined;
+    await undo([syncLog, firstTry], syncLog);
+    expect(
+      ynab.getTransactions().map((t) => [t.memo, t.subtransactions.length]),
+    ).toEqual([
+      [null, 0],
+      [null, 0],
+    ]);
+  });
 });

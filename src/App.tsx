@@ -488,7 +488,12 @@ function App() {
             'The list of updates says what to do.',
           );
         }
-        if (undoLogs.logs.some((log) => log.updateSucceeded)) {
+        if (
+          undoLogs.logs.some(
+            (log) =>
+              log.updateSucceeded || log.undoFailure === 'original-not-deleted',
+          )
+        ) {
           readTransactionsAgain();
         }
       } catch (error: unknown) {

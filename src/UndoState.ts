@@ -51,11 +51,10 @@ export function getLogsLeftToUndo(
  */
 export function getCurrentTransactionID(
   transactionID: string,
-  allChunks: UpdateLogChunkV1[],
+  allLogs: UpdateLogEntryV1[],
 ): string {
   const replacedBy = new Map(
-    allChunks
-      .flatMap((c) => c.logs)
+    allLogs
       .filter(
         (log) =>
           log.updateSucceeded && log.updateMethod === 'delete-and-recreate',
@@ -114,6 +113,28 @@ export function getUndoableUpdateIDs(chunks: UpdateLogChunkV1[]): Set<string> {
   );
 }
 
+/**
+ * The transactions that cannot be the copy that an attempt may have made: those
+ * that were known before it, and those that replaced one of them later.
+ */
+export function getTransactionIDsKnownBefore(
+  attempt: UpdateLogEntryV1,
+  allLogs: UpdateLogEntryV1[],
+): Set<string> {
+  const position = allLogs.indexOf(attempt);
+  const knownIDs = new Set<string>();
+  allLogs.forEach((log, i) => {
+    const previousID = log.previousTransactionDetail.id;
+    if (i <= position) {
+      knownIDs.add(previousID);
+    }
+    if (i <= position || knownIDs.has(previousID)) {
+      knownIDs.add(log.transactionID);
+    }
+  });
+  return knownIDs;
+}
+
 function didSplitTransactions(chunk: UpdateLogChunkV1): boolean {
   return chunk.logs.some(
     (log) => log.transactionUpdatesApplied?.subtransactions != null,
@@ -122,7 +143,7 @@ function didSplitTransactions(chunk: UpdateLogChunkV1): boolean {
 
 /** What the user has to know or do about a transaction whose undo did not go through */
 function getUndoFailureMessage(log: UpdateLogEntryV1): string | null {
-  if (log.undoFailure == null) {
+  if (log.undoFailure == null && log.isLabelLeftInMemo !== true) {
     return null;
   }
 
@@ -132,6 +153,10 @@ function getUndoFailureMessage(log: UpdateLogEntryV1): string | null {
     payee ?? 'no payee',
     getFormattedAmount(ynab.utils.convertMilliUnitsToCurrencyAmount(amount)),
   ].join(', ');
+
+  if (log.undoFailure == null) {
+    return `${name}: the memo was changed in YNAB, so it was kept as it is. Look whether a part of the label is still in it.`;
+  }
 
   switch (log.undoFailure) {
     case 'nothing-changed':
@@ -144,8 +169,10 @@ function getUndoFailureMessage(log: UpdateLogEntryV1): string | null {
       return `${name}: this transaction is in YNAB twice now, once with the split lines and once without. Press Undo again, or delete the one with the lines in YNAB.`;
     case 'memo-left-as-it-is':
       return `${name}: the memo was changed in YNAB, so it was left as it is.`;
+    case 'original-changed':
+      return `${name}: this transaction is in YNAB twice now. The one with the split lines was changed since, so it was not deleted. Move over what you want to keep, then delete it in YNAB.`;
     case 'original-gone':
-      return `${name}: no longer in YNAB, so there was nothing to undo.`;
+      return `${name}: this transaction is no longer in YNAB. If a copy of it is there, look whether the label is still in its memo.`;
     default:
       return exhaustivenessCheck(log.undoFailure);
   }

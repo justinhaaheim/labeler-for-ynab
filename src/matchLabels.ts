@@ -14,6 +14,7 @@ import {
   getMatchCandidatesForLabel,
   hasFixedShop,
   isFromShopOfLabel,
+  isUsualDelay,
   resolveBestMatchForLabels,
   resolveMatchesOldestLabelFirst,
 } from './Matching';
@@ -101,6 +102,10 @@ export function matchLabels({
     ? resolveBestMatchForLabels(matchCandidates)
     : resolveMatchesOldestLabelFirst(matchCandidates);
 
+  const matchedTransactionIDs = new Set(
+    matches.flatMap((m) => m.transactionMatch?.id ?? []),
+  );
+
   const matchesWithWarnings = matches.map(
     (match, i): LabelTransactionMatchWithWarnings => {
       const {transactionMatch} = match;
@@ -138,15 +143,36 @@ export function matchLabels({
       }
 
       const warnings: LabelWarning[] = [];
-      if (
-        candidates.some(
+      const others = candidates.filter((t) => t.id !== transactionMatch.id);
+      if (others.some((t) => t.date === transactionMatch.date)) {
+        warnings.push({
+          message:
+            'There is another transaction with this amount on the same day. Check that they are not swapped.',
+        });
+      } else if (
+        others.some(
           (t) =>
-            t.id !== transactionMatch.id && t.date === transactionMatch.date,
+            isUsualDelay(match.label.date, t.date) &&
+            !matchedTransactionIDs.has(t.id),
         )
       ) {
         warnings.push({
           message:
-            'There is another transaction with this amount on the same day. Check that they are not swapped.',
+            'There is another transaction with this amount a few days apart, and it has no label. Check that this is the right one of the two.',
+        });
+      } else if (
+        matches.some(
+          (m) =>
+            m !== match &&
+            m.transactionMatch != null &&
+            m.label.payee === match.label.payee &&
+            m.label.amount === match.label.amount &&
+            m.label.date === match.label.date,
+        )
+      ) {
+        warnings.push({
+          message:
+            'There is another label with this date and amount. Check that they are not swapped.',
         });
       }
       if (
