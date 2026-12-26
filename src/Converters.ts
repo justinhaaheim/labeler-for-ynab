@@ -36,6 +36,7 @@ type CurrencyAmountCandidateWithPosition = {
 type TransactionData = {
   amount: number | null;
   date: Date | null;
+  isAmountCertain: boolean;
 };
 
 type TransactionDataNonNullable = {
@@ -84,15 +85,17 @@ function isValidAmazonDate(d: Date | null, closeDate: Date) {
   );
 }
 
+function parseDay(s: string): number {
+  // A date like 2020-03-10 is read as UTC, which is the day before in America
+  return Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T00:00` : s);
+}
+
 function getBestDatesInOrderFromStrings(
   substrings: string[],
   closeDate: Date,
 ): DateCandidateWithPosition[] {
   // TODO: No need to parse these to numbers. I should keep them as dates
-  const possibleDateNumbers = substrings.map((s) =>
-    // A date like 2020-03-10 is read as UTC, which is the day before in America
-    Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T00:00` : s),
-  );
+  const possibleDateNumbers = substrings.map(parseDay);
 
   const dateCandidates = possibleDateNumbers
     .map((n) => (isNaN(n) ? null : new Date(n)))
@@ -114,6 +117,14 @@ function getBestDatesInOrderFromStrings(
       getDateDistance(a.date, closeDate) - getDateDistance(b.date, closeDate),
   );
   return bestDatesInOrder;
+}
+
+/**
+ * True for an amount like $1,234.56, and false for other texts that hold a number,
+ * such as "Visa ending in 1234"
+ */
+function isWrittenAsMoney(s: string): boolean {
+  return /^\$\s?\d[\d,]*(\.\d{1,2})?$/.test(s);
 }
 
 function getCurrencyAmountCandidatesFromStrings(
@@ -147,6 +158,15 @@ function getTransactionDataFromAmazonPaymentsEntry(
     closeDate,
   );
 
+  const moneyText = substrings.find(isWrittenAsMoney);
+  if (moneyText != null) {
+    return {
+      amount: parseLocaleNumber(moneyText),
+      date: bestDatesInOrder[0]?.date ?? null,
+      isAmountCertain: true,
+    };
+  }
+
   const currencyAmounts = getCurrencyAmountCandidatesFromStrings(
     substrings,
     orderTotal,
@@ -166,6 +186,7 @@ function getTransactionDataFromAmazonPaymentsEntry(
   const result = {
     amount: chosenCurrencyAmountCandidate?.amount ?? null,
     date: chosenDateCandidate?.date ?? null,
+    isAmountCertain: false,
   };
 
   return result;
@@ -237,7 +258,7 @@ export function getLabelsFromAmazonOrders(
 
       const parsedOrderTotal = parseLocaleNumber(order.total);
       const parsedRefundTotal = parseLocaleNumber(order.refund);
-      const parsedDate = new Date(order.date);
+      const parsedDate = new Date(parseDay(order.date));
 
       // TODO: For digital orders sometimes the order total is empty, but the payments field contains a date and amount. Use that if possible.
       if (isNaN(parsedOrderTotal)) {
@@ -255,13 +276,24 @@ export function getLabelsFromAmazonOrders(
         return null;
       }
 
-      const transactionData = getDataFromAmazonPaymentsString(
+      const paymentsData = getDataFromAmazonPaymentsString(
         order.payments,
         parsedDate,
         parsedOrderTotal,
-      ).filter(
-        (transaction) => transaction.amount != null && transaction.date != null,
-      ) as TransactionDataNonNullable[];
+      );
+      const certainCharges = paymentsData.flatMap(
+        ({amount, date, isAmountCertain}) =>
+          isAmountCertain && amount != null && amount > 0
+            ? [{amount, date: date ?? parsedDate}]
+            : [],
+      );
+      const transactionData =
+        certainCharges.length > 0
+          ? certainCharges
+          : (paymentsData.filter(
+              (transaction) =>
+                transaction.amount != null && transaction.date != null,
+            ) as TransactionDataNonNullable[]);
 
       // NOTE: This can lead to floating point numbers like 54.68000000000001, so it's imperative here that we handle that down below when we compare this to the parsed order total
       const transactionDataTotal = transactionData.reduce(
@@ -332,7 +364,14 @@ export function getLabelsFromAmazonOrders(
         return [orderLabel, refundLabel];
       }
 
+      // The charges can be less than the total: a part was not charged yet, or was
+      // paid with a gift card. A label for the whole amount would then go to a
+      // charge of something else. More than the total means that they were misread.
+      const isPartOfTotal =
+        certainCharges.length > 0 && transactionDataTotal < parsedOrderTotal;
+
       if (
+        !isPartOfTotal &&
         !areEqualWithPrecision(
           transactionDataTotal,
           parsedOrderTotal,

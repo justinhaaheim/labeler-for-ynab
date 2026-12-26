@@ -109,4 +109,75 @@ describe('labels from an Amazon file', () => {
       expect(findRefund(outside)).toBe(0);
     },
   );
+
+  describe('charges that do not add up to the total of the order', () => {
+    const getAmountsAndDates = (payments: string, total = '25.00') =>
+      getLabels(
+        `${HEADER}\n${makeRow({payments: `"${payments}"`}).replace(
+          ',25.00,',
+          `,"${total}",`,
+        )}`,
+      ).map((label) => [label.amount, label.date]);
+    const card = 'Visa ending in 0000';
+
+    it('makes a label for each charge, and none for the whole amount', () => {
+      // Both charges
+      expect(
+        getAmountsAndDates(
+          `${card}: March 11, 2020: $10.00; ${card}: March 12, 2020: $15.00; `,
+        ),
+      ).toEqual([
+        [-10, '2020-03-11'],
+        [-15, '2020-03-12'],
+      ]);
+      // The second one has not happened yet
+      expect(getAmountsAndDates(`${card}: March 11, 2020: $10.00; `)).toEqual([
+        [-10, '2020-03-11'],
+      ]);
+      // A part was paid with a gift card
+      expect(getAmountsAndDates(`${card}: March 11, 2020: $23.00; `)).toEqual([
+        [-23, '2020-03-11'],
+      ]);
+    });
+
+    it('uses the date of the order for a charge without a date', () => {
+      expect(
+        getAmountsAndDates(
+          `${card}: March 11, 2020: $10.00; ${card}: $15.00; `,
+        ),
+      ).toEqual([
+        [-10, '2020-03-11'],
+        [-15, '2020-03-10'],
+      ]);
+    });
+
+    it('does not take the number of a card for an amount', () => {
+      const otherCard = 'Visa ending in 1234';
+      // The total is higher than the number of the card
+      expect(
+        getAmountsAndDates(
+          `${otherCard}: March 11, 2020: $1,500.00; `,
+          '1,500.00',
+        ),
+      ).toEqual([[-1500, '2020-03-11']]);
+      expect(
+        getAmountsAndDates(
+          `${otherCard}: March 11, 2020: $900.00; `,
+          '1,500.00',
+        ),
+      ).toEqual([[-900, '2020-03-11']]);
+      // Without an amount it is a label for the order, not for 1234
+      expect(
+        getAmountsAndDates(`${otherCard}: March 11, 2020; `, '1,500.00'),
+      ).toEqual([[-1500, '2020-03-10']]);
+    });
+
+    it('makes a label for the order when the charges are more than the total', () => {
+      expect(
+        getAmountsAndDates(
+          `${card}: March 11, 2020: $20.00; ${card}: March 12, 2020: $15.00; `,
+        ),
+      ).toEqual([[-25, '2020-03-10']]);
+    });
+  });
 });
