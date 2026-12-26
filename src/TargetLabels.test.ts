@@ -2,10 +2,12 @@ import type {CombinedOutputData} from './TargetAPITypes';
 
 import {convertParsedLabelsToStandardTransaction} from './Converters';
 import {getParsedLabelsFromFile} from './LabelParser';
+import {getLabelsFromTargetOrderData} from './TargetConverters';
 
 function makeOrder(
   orderNumber: string,
   invoiceIDs: string[],
+  lineCount = 1,
 ): CombinedOutputData['invoiceAndOrderData'][number] {
   const line = {
     item: {description: 'Desk lamp', tcin: '1'},
@@ -20,22 +22,20 @@ function makeOrder(
     invoicesData: invoiceIDs.map((id) => ({
       date: new Date('2020-03-10T18:00:00Z'),
       id,
-      lines: [
-        {
-          amount: 25,
-          discount: 0,
-          effective_amount: 25,
-          id: '1',
-          invoice_key: 'key',
-          item: line.item,
-          order_line_key: 'key-1',
-          quantity: 1,
-          shipped_quantity: 1,
-          sub_total: 25,
-          total_tax: 0,
-          unit_price: 25,
-        },
-      ],
+      lines: Array.from({length: lineCount}, (_, i) => ({
+        amount: 25,
+        discount: 0,
+        effective_amount: 25 / lineCount,
+        id: String(i + 1),
+        invoice_key: 'key',
+        item: line.item,
+        order_line_key: 'key-1',
+        quantity: 1,
+        shipped_quantity: 1,
+        sub_total: 25,
+        total_tax: 0,
+        unit_price: 25,
+      })),
       payments: [
         {
           sub_type_value: 'Target Circle Credit Card',
@@ -99,8 +99,77 @@ describe('labels from a Target file', () => {
     ]);
   });
 
+  const amazonConfig = {
+    includeLinks: true,
+    linkType: 'plain',
+    shortenLinks: true,
+  } as const;
+  const makeFile = (orders: unknown[]) =>
+    JSON.stringify({
+      _createdTimestamp: 0,
+      _params: {orderCount: null, startDate: null},
+      invoiceAndOrderData: orders,
+    });
+
+  it('reads the other orders when one cannot be read', () => {
+    const {_orderNumber: _removed, ...incomplete} = makeOrder('order-2', [
+      'invoice-2',
+    ]);
+    const parsed = getParsedLabelsFromFile(
+      makeFile([
+        makeOrder('order-1', ['invoice-1']),
+        incomplete,
+        makeOrder('order-3', ['invoice-3']),
+      ]),
+    );
+    expect(parsed.stats).toMatchObject({
+      refusedOrders: ['Order 2: _orderNumber: Required'],
+      rowsParsed: 3,
+    });
+    expect(
+      convertParsedLabelsToStandardTransaction(parsed, {amazonConfig}).map(
+        (label) => label.id,
+      ),
+    ).toEqual(['invoice-1', 'invoice-3']);
+  });
+
+  it('reads a file whose parameters are not complete', () => {
+    const file = JSON.stringify({
+      _createdTimestamp: 0,
+      _params: {orderCount: 1},
+      invoiceAndOrderData: [makeOrder('order-1', ['invoice-1'])],
+    });
+    expect(getParsedLabelsFromFile(file).stats.refusedOrders).toEqual([]);
+  });
+
+  it('writes no leftovers of the code when items are not grouped', () => {
+    const parsed = getParsedLabelsFromFile(
+      makeFile([makeOrder('order-1', ['invoice-1'], 2)]),
+    );
+    if (parsed._type !== 'target') {
+      throw new Error('The file was not read as a Target file');
+    }
+    const [label] = getLabelsFromTargetOrderData(parsed.labels, {
+      cardType: 'TARGETCREDIT',
+      groupByProductCategory: false,
+      includeLinks: true,
+      includePricesForGroupedItemsInMemo: true,
+      linkType: 'plain',
+      shortenLinks: false,
+    });
+    expect(label?.subTransactions?.map((line) => line.memo)).toEqual([
+      expect.stringMatching(/^[^?]+: Desk lamp$/),
+      expect.stringMatching(/^[^?]+: Desk lamp$/),
+    ]);
+  });
+
   it.each([
-    ['a field is missing', '{"_createdTimestamp": 0}', '_params: Required'],
+    [
+      'the orders are missing',
+      '{"_createdTimestamp": 0}',
+      'invoiceAndOrderData: Required',
+    ],
+    ['no order can be read', makeFile([{}, {}]), 'None of its orders'],
     ['it was cut off', '{"_createdTimestamp": 0,', 'not complete'],
   ])('says why a file is refused: %s', (_name, text, reason) => {
     expect(() => getParsedLabelsFromFile(text)).toThrow(reason);

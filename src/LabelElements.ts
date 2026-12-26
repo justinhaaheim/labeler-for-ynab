@@ -25,6 +25,9 @@ export interface LabelElement {
   // Whether or not this element should shrink if the total label is over the limit. Right now I'm just using 1 and 0, and unlike flexbox I'm not evenly applying the shrinking -- it's applied from the end back to the start
   flexShrink: number;
 
+  // Makes the value the text of a markdown link to this address. The link is written whole or not at all
+  link?: string;
+
   // How many spaces to include between this and the next element
   marginEnd?: number;
 
@@ -111,7 +114,8 @@ function renderLabelNoLimit(elements: LabelElement[]): string {
        * that need to be trimmed, since the process of rendering slices strings and may leave
        * whitespace at the end
        */
-      const valueTrimmed = e.value.trim();
+      const valueTrimmed =
+        e.link != null ? `[${e.value.trim()}](${e.link})` : e.value.trim();
 
       if (i === arr.length - 1) {
         // Don't add any gap after the last element
@@ -223,11 +227,11 @@ function renderLabelElementsWithStrategy(
   return currentElementsInOrderTransformed;
 }
 
-export function renderLabel(
-  elementsUntrimmed: LabelElement[],
+/** Returns one element for each one that it gets. What does not fit has an empty value. */
+function shortenElements(
+  elements: LabelElement[],
   lengthLimit: number,
-): string {
-  const elements = trimElementValues(elementsUntrimmed);
+): LabelElement[] {
   const fullRender = renderLabelNoLimit(elements);
 
   let charactersToReduce = fullRender.length - lengthLimit;
@@ -240,7 +244,7 @@ export function renderLabel(
   });
 
   if (charactersToReduce <= 0) {
-    return fullRender;
+    return elements;
   }
 
   /**
@@ -255,7 +259,7 @@ export function renderLabel(
   const shrunkRender = renderLabelNoLimit(shrunkRenderElements);
 
   if (shrunkRender.length <= lengthLimit) {
-    return shrunkRender;
+    return shrunkRenderElements;
   }
 
   /**
@@ -295,7 +299,32 @@ export function renderLabel(
     );
   }
 
-  return forceTruncatedRender;
+  return forceTruncatedRenderElements;
+}
+
+export function renderLabel(
+  elementsUntrimmed: LabelElement[],
+  lengthLimit: number,
+): string {
+  const elements = trimElementValues(elementsUntrimmed);
+  const shortened = shortenElements(elements, lengthLimit);
+
+  const isTextOfLinkLost = elements.some(
+    (e, i) =>
+      e.link != null &&
+      e.value.length > 0 &&
+      ['', ELLIPSIS].includes(shortened[i]?.value ?? ''),
+  );
+
+  return renderLabelNoLimit(
+    isTextOfLinkLost
+      ? // Without the links there is more room for the text
+        shortenElements(
+          elements.map(({link: _link, ...e}) => e),
+          lengthLimit,
+        )
+      : shortened,
+  );
 }
 
 type RenderFinalizedMatchesConfig = {

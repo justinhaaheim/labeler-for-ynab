@@ -1,4 +1,5 @@
 import Papa from 'papaparse';
+import {z} from 'zod';
 
 import {
   AMAZON_IMPORT_KEYS,
@@ -6,13 +7,19 @@ import {
   YNAB_CSV_IMPORT_KEYS,
   type YnabCsvTransactionType,
 } from './LabelTypes';
-import {type CombinedOutputData, CombinedOutputDataZod} from './TargetAPITypes';
+import {
+  type CombinedOutputData,
+  type InvoiceOrderAndAggregationsData,
+  InvoiceOrderAndAggregationsDataZod,
+} from './TargetAPITypes';
 
 export const PARSED_LABEL_FORMAT_TYPES = ['amazon', 'ynab', 'target'] as const;
 export type ParsedLabelFormatTypes = (typeof PARSED_LABEL_FORMAT_TYPES)[number];
 
 type ParsedLabelsStats = {
   duplicateRowsRemoved: number;
+  /** What was wrong with each order that could not be read */
+  refusedOrders?: string[];
   rowsParsed: number;
 };
 
@@ -99,6 +106,27 @@ export function getParsedLabelsFromFile(fileText: string): ParsedLabelsTyped {
     : getParsedLabelsFromCsv(fileText);
 }
 
+/**
+ * The file around the orders. The orders are checked one by one, so that one that
+ * cannot be read does not stop the others. The parameters of the export are only
+ * for information, and older files do not have all of them.
+ */
+const TargetFileZod = z.object({
+  _createdTimestamp: z.number(),
+  _params: z
+    .object({
+      orderCount: z.number().nullable().catch(null),
+      startDate: z.string().nullable().catch(null),
+    })
+    .catch({orderCount: null, startDate: null}),
+  invoiceAndOrderData: z.array(z.unknown()),
+});
+
+function getFirstIssue(error: z.ZodError): string {
+  const [issue] = error.issues;
+  return `${issue?.path.join('.')}: ${issue?.message}`;
+}
+
 function getParsedLabelsFromJson(jsonText: string): ParsedLabelsTyped {
   let json: unknown;
   try {
@@ -108,23 +136,37 @@ function getParsedLabelsFromJson(jsonText: string): ParsedLabelsTyped {
     throw new Error('The JSON in it is not complete or not valid.');
   }
 
-  const result = CombinedOutputDataZod.safeParse(json);
-  if (!result.success) {
-    console.error('The JSON file is not a Target file', result.error);
-    const [firstIssue] = result.error.issues;
+  const file = TargetFileZod.safeParse(json);
+  if (!file.success) {
+    console.error('The JSON file is not a Target file', file.error);
     throw new Error(
-      `It does not have the fields of a Target file. First problem: ${firstIssue?.path.join(
-        '.',
-      )}: ${firstIssue?.message}`,
+      `It does not have the fields of a Target file. First problem: ${getFirstIssue(
+        file.error,
+      )}`,
     );
+  }
+
+  const orders: InvoiceOrderAndAggregationsData[] = [];
+  const refusedOrders: string[] = [];
+  for (const [i, orderJson] of file.data.invoiceAndOrderData.entries()) {
+    const order = InvoiceOrderAndAggregationsDataZod.safeParse(orderJson);
+    if (order.success) {
+      orders.push(order.data);
+    } else {
+      refusedOrders.push(`Order ${i + 1}: ${getFirstIssue(order.error)}`);
+    }
+  }
+  if (orders.length === 0 && refusedOrders.length > 0) {
+    throw new Error(`None of its orders can be read. ${refusedOrders[0]}`);
   }
 
   return {
     _type: 'target',
-    labels: result.data,
+    labels: {...file.data, invoiceAndOrderData: orders},
     stats: {
       duplicateRowsRemoved: 0,
-      rowsParsed: result.data.invoiceAndOrderData.length,
+      refusedOrders,
+      rowsParsed: file.data.invoiceAndOrderData.length,
     },
   };
 }

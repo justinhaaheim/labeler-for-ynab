@@ -177,6 +177,15 @@ export default function InputFileUpload({
           />
         )}
 
+        {(labelData?.stats.refusedOrders ?? []).length > 0 && (
+          <Typography color="warning" level="body-sm" role="status">
+            {`${labelData?.stats.refusedOrders?.length} of ${labelData?.stats
+              .rowsParsed} orders could not be read and get no label. ${labelData?.stats.refusedOrders
+              ?.slice(0, 5)
+              .join('; ')}`}
+          </Typography>
+        )}
+
         {fileError != null && (
           <Typography color="danger" level="body-sm" role="alert">
             {`No labels were loaded from this file. ${fileError}`}

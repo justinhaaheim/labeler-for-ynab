@@ -512,10 +512,8 @@ function getSubtransactionsFromInvoiceDetail({
         },
         // Flip the sign since we're now considering this a debit on a bank account
         amount: -1 * convertUSDToMilliunits(line.effective_amount),
-        // TODO: ⭐ where is this memo actually used??
-        memo: trimToYNABMaxMemoLength(
-          `???WHERE_USED??? ${category} ${newMemoNotTruncated}`,
-        ),
+        // Only used when the items are not grouped by category
+        memo: trimToYNABMaxMemoLength(`${category}: ${newMemoNotTruncated}`),
         // payee_name: 'Target',
       };
     });

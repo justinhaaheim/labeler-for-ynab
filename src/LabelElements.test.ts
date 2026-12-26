@@ -78,88 +78,37 @@ describe('renders a basic label predictably', () => {
 });
 
 describe('renders a markdown label predictably', () => {
+  const url =
+    'https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000005';
   const baseElements: LabelElement[] = [
-    {
-      flexShrink: 0,
-      onOverflow: 'omit',
-      value: '@@',
-    },
-    {
-      flexShrink: 0,
-      marginEnd: 0,
-      onOverflow: 'omit',
-      value: '[',
-    },
+    {flexShrink: 0, onOverflow: 'omit', value: '@@'},
     {
       flexShrink: 1,
-      marginEnd: 0,
+      link: url,
       onOverflow: 'truncate',
       value: 'Acme QWE1234 Professional Large Umbrellas Handstand; ',
     },
-    {
-      flexShrink: 0,
-      marginEnd: 0,
-      onOverflow: 'omit',
-      value: '](',
-    },
-    {
-      flexShrink: 0,
-      marginEnd: 0,
-      onOverflow: 'omit',
-      value:
-        'https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000005',
-    },
-    {
-      flexShrink: 0,
-      onOverflow: 'omit',
-      value: ')',
-    },
   ];
 
-  it('renders a label with no limit', () => {
-    // length: 134
-    const expectedOutput =
-      '@@ [Acme QWE1234 Professional Large Umbrellas Handstand;](https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000005)';
-    expect(renderLabel(baseElements, Infinity)).toBe(expectedOutput);
+  it.each([
+    [Infinity, 'Acme QWE1234 Professional Large Umbrellas Handstand;'],
+    // The text is shortened first
+    [133, 'Acme QWE1234 Professional Large Umbrellas Handstan…'],
+    // Whitespace before the ellipsis is removed
+    [125, 'Acme QWE1234 Professional Large Umbrellas…'],
+    [124, 'Acme QWE1234 Professional Large Umbrellas…'],
+    [90, 'Acme QW…'],
+  ])('renders the whole link with a limit of %d', (limit, text) => {
+    expect(renderLabel(baseElements, limit)).toBe(`@@ [${text}](${url})`);
   });
 
-  it('truncates shrinkable elements first', () => {
-    const length133Output =
-      '@@ [Acme QWE1234 Professional Large Umbrellas Handstan…](https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000005)';
-    // length 133 should remove the semicolon from the product name
-    expect(renderLabel(baseElements, 133)).toBe(length133Output);
-  });
-
-  it('handles trailing whitespace predictably', () => {
-    const length124Output =
-      '@@ [Acme QWE1234 Professional Large Umbrellas…](https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000005)';
-    // length 125 should shrink it to "...Large Umbrellas H", but then the final character will be converted to an ellipsis and the whitespace will be trimmed between Umbrellas and the ellipsis, so it's the same as trimming to 124 chars
-    expect(renderLabel(baseElements, 125)).toBe(length124Output);
-
-    // length 124 should shrink it to "...Large Umbrellas ", but then the final space will be trimmed.
-    expect(renderLabel(baseElements, 124)).toBe(length124Output);
-  });
-
-  it('shrinks the item names entirely before omitting items with flexShrink = 0', () => {
-    // TODO: This isn't ideal, as the markdown likely won't show the link at all
-    const length82Output =
-      '@@ [](https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000005)';
-    expect(renderLabel(baseElements, 82)).toBe(length82Output);
-  });
-
-  it('renders a broken markdown link (TODO: FIND A STRATEGY TO AVOID THIS)', () => {
-    // TODO: This isn't ideal, as the markdown likely won't show the link at all
-    const length81Output =
-      '@@ [](https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000005';
-    expect(renderLabel(baseElements, 81)).toBe(length81Output);
-  });
-
-  it('renders a broken markdown link, removes the whole URL and compensates by adding back in the item name', () => {
-    // TODO: This isn't ideal, as the markdown likely won't show the link at all
-    // String is only 58 characters long
-    const length80Output =
-      '@@ [Acme QWE1234 Professional Large Umbrellas Handstand;](';
-    expect(renderLabel(baseElements, 80)).toBe(length80Output);
+  it.each([
+    [83, '@@ Acme QWE1234 Professional Large Umbrellas Handstand;'],
+    [82, '@@ Acme QWE1234 Professional Large Umbrellas Handstand;'],
+    [60, '@@ Acme QWE1234 Professional Large Umbrellas Handstand;'],
+    [30, '@@ Acme QWE1234 Professional…'],
+  ])('leaves the link out with a limit of %d', (limit, expected) => {
+    expect(renderLabel(baseElements, limit)).toBe(expected);
   });
 });
 
