@@ -36,6 +36,8 @@ type CurrencyAmountCandidateWithPosition = {
 type TransactionData = {
   amount: number | null;
   date: Date | null;
+  isAmountCertain: boolean;
+  isChargeToCard: boolean;
 };
 
 type TransactionDataNonNullable = {
@@ -65,7 +67,8 @@ const YEAR_IN_MS = DAY_IN_MS * 365.25;
 // const PAST_DATE_DISTANCE_LIMIT = YEAR_IN_MS * 20;
 
 const MAX_DISTANCE_FROM_CLOSE_DATE = YEAR_IN_MS / 2;
-const AMAZON_HARDCODED_RETURN_DATE_WINDOW_MS = DAY_IN_MS * 61;
+// Counted from the last charge. Returns of holiday orders are accepted until the end of January, and the refund comes some days later
+const AMAZON_REFUND_WINDOW_MS = DAY_IN_MS * 120;
 
 function getDateDistance(d1: Date, d2: Date) {
   return Math.abs(+d1 - +d2);
@@ -83,12 +86,17 @@ function isValidAmazonDate(d: Date | null, closeDate: Date) {
   );
 }
 
+function parseDay(s: string): number {
+  // A date like 2020-03-10 is read as UTC, which is the day before in America
+  return Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T00:00` : s);
+}
+
 function getBestDatesInOrderFromStrings(
   substrings: string[],
   closeDate: Date,
 ): DateCandidateWithPosition[] {
   // TODO: No need to parse these to numbers. I should keep them as dates
-  const possibleDateNumbers = substrings.map((s) => Date.parse(s));
+  const possibleDateNumbers = substrings.map(parseDay);
 
   const dateCandidates = possibleDateNumbers
     .map((n) => (isNaN(n) ? null : new Date(n)))
@@ -110,6 +118,14 @@ function getBestDatesInOrderFromStrings(
       getDateDistance(a.date, closeDate) - getDateDistance(b.date, closeDate),
   );
   return bestDatesInOrder;
+}
+
+/**
+ * True for an amount like $1,234.56, and false for other texts that hold a number,
+ * such as "Visa ending in 1234"
+ */
+function isWrittenAsMoney(s: string): boolean {
+  return /^\$\s?\d[\d,]*(\.\d{1,2})?$/.test(s);
 }
 
 function getCurrencyAmountCandidatesFromStrings(
@@ -143,6 +159,20 @@ function getTransactionDataFromAmazonPaymentsEntry(
     closeDate,
   );
 
+  const moneyText = substrings.find(isWrittenAsMoney);
+  if (moneyText != null) {
+    return {
+      amount: parseLocaleNumber(moneyText),
+      date: bestDatesInOrder[0]?.date ?? null,
+      isAmountCertain: true,
+      // Only what the bank charged can be in YNAB, and not a gift card. The files
+      // can have other kinds of spaces between the words
+      isChargeToCard:
+        !/gift\s+card|points/i.test(s) &&
+        (bestDatesInOrder.length > 0 || /ending\s+in/i.test(s)),
+    };
+  }
+
   const currencyAmounts = getCurrencyAmountCandidatesFromStrings(
     substrings,
     orderTotal,
@@ -162,6 +192,8 @@ function getTransactionDataFromAmazonPaymentsEntry(
   const result = {
     amount: chosenCurrencyAmountCandidate?.amount ?? null,
     date: chosenDateCandidate?.date ?? null,
+    isAmountCertain: false,
+    isChargeToCard: false,
   };
 
   return result;
@@ -233,7 +265,7 @@ export function getLabelsFromAmazonOrders(
 
       const parsedOrderTotal = parseLocaleNumber(order.total);
       const parsedRefundTotal = parseLocaleNumber(order.refund);
-      const parsedDate = new Date(order.date);
+      const parsedDate = new Date(parseDay(order.date));
 
       // TODO: For digital orders sometimes the order total is empty, but the payments field contains a date and amount. Use that if possible.
       if (isNaN(parsedOrderTotal)) {
@@ -251,13 +283,24 @@ export function getLabelsFromAmazonOrders(
         return null;
       }
 
-      const transactionData = getDataFromAmazonPaymentsString(
+      const paymentsData = getDataFromAmazonPaymentsString(
         order.payments,
         parsedDate,
         parsedOrderTotal,
-      ).filter(
-        (transaction) => transaction.amount != null && transaction.date != null,
-      ) as TransactionDataNonNullable[];
+      );
+      const certainCharges = paymentsData.flatMap(
+        ({amount, date, isAmountCertain, isChargeToCard}) =>
+          isAmountCertain && isChargeToCard && amount != null && amount > 0
+            ? [{amount, date: date ?? parsedDate}]
+            : [],
+      );
+      const transactionData =
+        certainCharges.length > 0
+          ? certainCharges
+          : (paymentsData.filter(
+              (transaction) =>
+                transaction.amount != null && transaction.date != null,
+            ) as TransactionDataNonNullable[]);
 
       // NOTE: This can lead to floating point numbers like 54.68000000000001, so it's imperative here that we handle that down below when we compare this to the parsed order total
       const transactionDataTotal = transactionData.reduce(
@@ -309,7 +352,11 @@ export function getLabelsFromAmazonOrders(
           ],
           metaData: {
             dateRangeEnd: new Date(
-              Date.now() + AMAZON_HARDCODED_RETURN_DATE_WINDOW_MS,
+              // An order can be charged, and sent, long after its date
+              Math.max(
+                parsedDate.getTime(),
+                ...transactionData.map((t) => t.date.getTime()),
+              ) + AMAZON_REFUND_WINDOW_MS,
             ),
           },
           payee: AMAZON_PAYEE_NAME,
@@ -324,7 +371,14 @@ export function getLabelsFromAmazonOrders(
         return [orderLabel, refundLabel];
       }
 
+      // The charges can be less than the total: a part was not charged yet, or was
+      // paid with a gift card. A label for the whole amount would then go to a
+      // charge of something else. More than the total means that they were misread.
+      const isPartOfTotal =
+        certainCharges.length > 0 && transactionDataTotal < parsedOrderTotal;
+
       if (
+        !isPartOfTotal &&
         !areEqualWithPrecision(
           transactionDataTotal,
           parsedOrderTotal,

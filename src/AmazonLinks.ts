@@ -11,8 +11,8 @@ import {type LabelElement, ON_TRUNCATE_TYPES} from './LabelElements';
  *
  * @param url
  *
- * Example long link: https://www.amazon.com/gp/your-account/order-details/ref=ppx_yo_dt_b_order_details_o02?ie=UTF8&orderID=112-2959450-8957868
- * Can be shortened to: https://amzn.com/gp/your-account/order-details/?orderID=112-2959450-8957868
+ * Example long link: https://www.amazon.com/gp/your-account/order-details/ref=ppx_yo_dt_b_order_details_o02?ie=UTF8&orderID=000-0000000-0000001
+ * Can be shortened to: https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000001
  */
 export function shortenAmazonOrderURL(urlString: string): string {
   const url = new URL(urlString);
@@ -48,6 +48,14 @@ export function shortenAmazonOrderURL(urlString: string): string {
   return newUrl.toString();
 }
 
+function isValidURL(urlString: string): boolean {
+  try {
+    return Boolean(new URL(urlString));
+  } catch {
+    return false;
+  }
+}
+
 type GetAmazonURLElementsProps = {
   config: ConverterOptionsConfig;
   items: string;
@@ -59,13 +67,20 @@ export function getAmazonOrderLabelElements({
   items: itemsRaw,
   config,
 }: GetAmazonURLElementsProps): LabelElement[] {
-  if (config.includeLinks === false) {
-    return [];
-  }
-
   // The items list often/always contains a trailing semicolon. Let's remove that.
   // We also need to trim the string as there is sometimes whitespace at the end
   const items = itemsRaw.trim().replace(/;$/, '');
+
+  // A row without a usable link still has items to show
+  if (!config.includeLinks || !isValidURL(url)) {
+    return [
+      {
+        flexShrink: 1,
+        onOverflow: ON_TRUNCATE_TYPES.truncate,
+        value: items,
+      },
+    ];
+  }
 
   const orderURLMaybeShortened = config.shortenLinks
     ? shortenAmazonOrderURL(url)
@@ -97,33 +112,10 @@ export function getAmazonOrderLabelElements({
     case 'markdown': {
       return [
         {
-          flexShrink: 0,
-          marginEnd: 0,
-          onOverflow: ON_TRUNCATE_TYPES.omit,
-          value: '[',
-        },
-        {
           flexShrink: 1,
-          marginEnd: 0,
+          link: orderURLMaybeShortened,
           onOverflow: ON_TRUNCATE_TYPES.truncate,
           value: items,
-        },
-        {
-          flexShrink: 0,
-          marginEnd: 0,
-          onOverflow: ON_TRUNCATE_TYPES.omit,
-          value: '](',
-        },
-        {
-          flexShrink: 0,
-          marginEnd: 0,
-          onOverflow: ON_TRUNCATE_TYPES.omit,
-          value: orderURLMaybeShortened,
-        },
-        {
-          flexShrink: 0,
-          onOverflow: ON_TRUNCATE_TYPES.omit,
-          value: ')',
         },
       ];
     }

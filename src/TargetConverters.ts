@@ -23,6 +23,7 @@ import {
   ON_TRUNCATE_TYPES,
   renderLabel,
 } from './LabelElements';
+import {TARGET_PAYEE_NAME} from './LabelTypes';
 import {trimToYNABMaxMemoLength, YNAB_MAX_MEMO_LENGTH} from './Sync';
 import {
   DEFAULT_PRODUCT_CATEGORY,
@@ -511,10 +512,8 @@ function getSubtransactionsFromInvoiceDetail({
         },
         // Flip the sign since we're now considering this a debit on a bank account
         amount: -1 * convertUSDToMilliunits(line.effective_amount),
-        // TODO: ⭐ where is this memo actually used??
-        memo: trimToYNABMaxMemoLength(
-          `???WHERE_USED??? ${category} ${newMemoNotTruncated}`,
-        ),
+        // Only used when the items are not grouped by category
+        memo: trimToYNABMaxMemoLength(`${category}: ${newMemoNotTruncated}`),
         // payee_name: 'Target',
       };
     });
@@ -760,7 +759,7 @@ export function getLabelsFromTargetOrderData(
                 date: getDateString(invoiceDetail.date),
                 id: invoiceDetail.id,
                 memo: memoLabel,
-                payee: 'Target',
+                payee: TARGET_PAYEE_NAME,
                 subTransactions: subTransactionsStripped ?? undefined,
                 // TODO: use tenant_key instead of hardcoding "Target"
                 // payee: invoiceAndOrderDataEntry.orderHistoryData.tenant_key,
@@ -785,5 +784,11 @@ export function getLabelsFromTargetOrderData(
     transactions.map((t) => ({...t, memo: renderLabel(t.memo, 200)})),
   );
 
-  return transactions;
+  // The same invoice can be in the file more than once
+  const seenInvoiceIDs = new Set<string>();
+  return transactions.filter((t) => {
+    const isFirst = !seenInvoiceIDs.has(t.id);
+    seenInvoiceIDs.add(t.id);
+    return isFirst;
+  });
 }

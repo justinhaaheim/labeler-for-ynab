@@ -1,5 +1,4 @@
-import type {YNABErrorType} from './YnabHelpers';
-import type * as ynab from 'ynab';
+import type {UpdateLogChunkV1} from './Sync';
 
 import Button from '@mui/joy/Button';
 import List from '@mui/joy/List';
@@ -11,26 +10,30 @@ import Typography from '@mui/joy/Typography';
 import React from 'react';
 
 import {getPrettyDateTimeStringWithSeconds} from './DateUtils';
+import {UPDATE_TYPE_PRETTY_STRING} from './Sync';
 import {
-  undoSyncLabelsToYnab,
-  UPDATE_TYPE_PRETTY_STRING,
-  type UpdateLogChunkV1,
-} from './Sync';
-import {getYNABErrorHandler} from './YnabHelpers';
+  getLogsLeftToUndo,
+  getUndoableUpdateIDs,
+  getUpdateMessages,
+} from './UndoState';
 
 type Props = {
-  onNewUpdateLogs: (updateLogs: UpdateLogChunkV1) => void;
-  onYNABAuthError: (error: YNABErrorType) => void;
+  /** False while something is being written to YNAB, and when there is no connection */
+  canUndoNow: boolean;
+  onUndo: (chunk: UpdateLogChunkV1) => void;
   updateChunks: UpdateLogChunkV1[];
-  ynabApi: ynab.API | null;
+  /** The update that is being undone right now */
+  updateIDBeingUndone: string | null;
 };
 
 export default function UpdateLogList({
-  onNewUpdateLogs,
+  canUndoNow,
+  onUndo,
   updateChunks,
-  onYNABAuthError,
-  ynabApi,
+  updateIDBeingUndone,
 }: Props) {
+  const undoableUpdateIDs = getUndoableUpdateIDs(updateChunks);
+
   return (
     <List>
       {updateChunks.map((chunk, i) => {
@@ -38,26 +41,9 @@ export default function UpdateLogList({
           (log) => log.updateSucceeded,
         ).length;
 
-        const onClick = () => {
-          if (ynabApi == null) {
-            console.error(
-              '📡❌ [UpdateLogList] ynabApi is nullish. Unable to undo logs.',
-            );
-            return;
-          }
-
-          undoSyncLabelsToYnab({
-            updateLogChunk: chunk,
-            ynabAPI: ynabApi,
-          })
-            .then((undoUpdateLogs) => {
-              onNewUpdateLogs(undoUpdateLogs);
-            })
-            .catch((error) => {
-              console.error('📡❌ Error undoing the YNAB label sync.', error);
-              getYNABErrorHandler(onYNABAuthError)(error);
-            });
-        };
+        const leftToUndoCount = getLogsLeftToUndo(chunk, updateChunks).length;
+        const isPartlyUndone =
+          leftToUndoCount > 0 && leftToUndoCount < succeededCount;
 
         return (
           <React.Fragment key={chunk.updateID}>
@@ -75,6 +61,16 @@ export default function UpdateLogList({
 
                 <Typography level="body-sm">{`${succeededCount} of ${chunk.logs.length} updates successful`}</Typography>
 
+                {isPartlyUndone && (
+                  <Typography level="body-sm">{`${leftToUndoCount} not undone yet`}</Typography>
+                )}
+
+                {getUpdateMessages(chunk, updateChunks).map((message) => (
+                  <Typography key={message} level="body-sm">
+                    {message}
+                  </Typography>
+                ))}
+
                 <Typography level="body-sm" noWrap>
                   {getPrettyDateTimeStringWithSeconds(
                     new Date(chunk.timestamp),
@@ -83,8 +79,11 @@ export default function UpdateLogList({
               </ListItemContent>
               <ListItemDecorator>
                 <Button
-                  disabled={ynabApi == null || i < updateChunks.length - 1}
-                  onClick={onClick}
+                  disabled={
+                    !canUndoNow || !undoableUpdateIDs.has(chunk.updateID)
+                  }
+                  loading={chunk.updateID === updateIDBeingUndone}
+                  onClick={() => onUndo(chunk)}
                   size="sm">
                   Undo
                 </Button>

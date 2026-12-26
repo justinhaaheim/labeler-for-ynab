@@ -3,9 +3,9 @@ import {shortenAmazonOrderURL} from './AmazonLinks';
 describe('shortenAmazonOrderURL', () => {
   it('should shorten a standard long Amazon URL', () => {
     const longUrl =
-      'https://www.amazon.com/gp/your-account/order-details/ref=ppx_yo_dt_b_order_details_o02?ie=UTF8&orderID=123-4567890-1234567';
+      'https://www.amazon.com/gp/your-account/order-details/ref=ppx_yo_dt_b_order_details_o02?ie=UTF8&orderID=000-0000000-0000002';
     const expectedShortUrl =
-      'https://amzn.com/gp/your-account/order-details/?orderID=123-4567890-1234567';
+      'https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000002';
     expect(shortenAmazonOrderURL(longUrl)).toBe(expectedShortUrl);
   });
 
@@ -16,7 +16,7 @@ describe('shortenAmazonOrderURL', () => {
 
   it("should not change a short Amazon URL that doesn't need shortening", () => {
     const shortUrl =
-      'https://amzn.com/gp/your-account/order-details/?orderID=789-1234567-8901234';
+      'https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000003';
     expect(shortenAmazonOrderURL(shortUrl)).toBe(shortUrl);
   });
 
@@ -30,9 +30,9 @@ describe('shortenAmazonOrderURL', () => {
 
   it('should handle an Amazon URL that has no ref in the path', () => {
     const urlWithoutRef =
-      'https://www.amazon.com/gp/your-account/order-details/?orderID=456-7890123-4567890';
+      'https://www.amazon.com/gp/your-account/order-details/?orderID=000-0000000-0000004';
     const expectedShortUrl =
-      'https://amzn.com/gp/your-account/order-details/?orderID=456-7890123-4567890';
+      'https://amzn.com/gp/your-account/order-details/?orderID=000-0000000-0000004';
     expect(shortenAmazonOrderURL(urlWithoutRef)).toBe(expectedShortUrl);
   });
 });

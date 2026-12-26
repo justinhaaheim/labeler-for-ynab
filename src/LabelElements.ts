@@ -25,6 +25,9 @@ export interface LabelElement {
   // Whether or not this element should shrink if the total label is over the limit. Right now I'm just using 1 and 0, and unlike flexbox I'm not evenly applying the shrinking -- it's applied from the end back to the start
   flexShrink: number;
 
+  // Makes the value the text of a markdown link to this address. The link is written whole or not at all
+  link?: string;
+
   // How many spaces to include between this and the next element
   marginEnd?: number;
 
@@ -48,7 +51,11 @@ type RenderLabelElementsConfig = {
 };
 
 export const SEPARATOR_BEFORE_LABEL = '✳️';
-const LABEL_SEPARATORS_INCLUDING_HISTORICAL = [SEPARATOR_BEFORE_LABEL, '@@'];
+const LABEL_SEPARATORS_INCLUDING_HISTORICAL = [
+  SEPARATOR_BEFORE_LABEL,
+  '@@',
+  '##',
+];
 
 export const ELLIPSIS = '…';
 
@@ -88,8 +95,13 @@ function truncateString(s: string, charsToReduce: number): string {
 
 export function isSuspectedAlreadyLabeled(memo: string): boolean {
   // The separator should always have a space after it, so this helps us avoid false positives where @@ might be in some random string
-  return LABEL_SEPARATORS_INCLUDING_HISTORICAL.some((s) =>
-    memo.includes(`${s} `),
+  // A label that did not fit can have left a separator at the end of the memo
+  const memoTrimmed = memo.trim();
+  return LABEL_SEPARATORS_INCLUDING_HISTORICAL.some(
+    (s) =>
+      memo.includes(`${s} `) ||
+      memoTrimmed === s ||
+      memoTrimmed.endsWith(` ${s}`),
   );
 }
 
@@ -102,7 +114,8 @@ function renderLabelNoLimit(elements: LabelElement[]): string {
        * that need to be trimmed, since the process of rendering slices strings and may leave
        * whitespace at the end
        */
-      const valueTrimmed = e.value.trim();
+      const valueTrimmed =
+        e.link != null ? `[${e.value.trim()}](${e.link})` : e.value.trim();
 
       if (i === arr.length - 1) {
         // Don't add any gap after the last element
@@ -214,11 +227,11 @@ function renderLabelElementsWithStrategy(
   return currentElementsInOrderTransformed;
 }
 
-export function renderLabel(
-  elementsUntrimmed: LabelElement[],
+/** Returns one element for each one that it gets. What does not fit has an empty value. */
+function shortenElements(
+  elements: LabelElement[],
   lengthLimit: number,
-): string {
-  const elements = trimElementValues(elementsUntrimmed);
+): LabelElement[] {
   const fullRender = renderLabelNoLimit(elements);
 
   let charactersToReduce = fullRender.length - lengthLimit;
@@ -231,7 +244,7 @@ export function renderLabel(
   });
 
   if (charactersToReduce <= 0) {
-    return fullRender;
+    return elements;
   }
 
   /**
@@ -246,7 +259,7 @@ export function renderLabel(
   const shrunkRender = renderLabelNoLimit(shrunkRenderElements);
 
   if (shrunkRender.length <= lengthLimit) {
-    return shrunkRender;
+    return shrunkRenderElements;
   }
 
   /**
@@ -286,7 +299,32 @@ export function renderLabel(
     );
   }
 
-  return forceTruncatedRender;
+  return forceTruncatedRenderElements;
+}
+
+export function renderLabel(
+  elementsUntrimmed: LabelElement[],
+  lengthLimit: number,
+): string {
+  const elements = trimElementValues(elementsUntrimmed);
+  const shortened = shortenElements(elements, lengthLimit);
+
+  const isTextOfLinkLost = elements.some(
+    (e, i) =>
+      e.link != null &&
+      e.value.length > 0 &&
+      ['', ELLIPSIS].includes(shortened[i]?.value ?? ''),
+  );
+
+  return renderLabelNoLimit(
+    isTextOfLinkLost
+      ? // Without the links there is more room for the text
+        shortenElements(
+          elements.map(({link: _link, ...e}) => e),
+          lengthLimit,
+        )
+      : shortened,
+  );
 }
 
 type RenderFinalizedMatchesConfig = {
@@ -299,51 +337,111 @@ export function renderFinalizedMatches({
   prefix,
 }: RenderFinalizedMatchesConfig): LabelTransactionMatchFinalized[] {
   return finalizedMatches.map((match) => {
-    const newWarnings = match.warnings.slice();
+    const getElementsBeforeLabel = (
+      transactionMemo: string,
+    ): LabelElement[] => [
+      // YNAB transaction memo
+      {
+        flexShrink: 0,
+        onOverflow: ON_TRUNCATE_TYPES.truncate,
+        value: transactionMemo,
+      },
 
-    const transactionMemo = match.transactionMatch?.memo ?? '';
-    const charsRemainingForLabel =
-      YNAB_MAX_MEMO_LENGTH - transactionMemo.length;
-    const labelFullLength = renderLabelNoLimit(match.label.memo).length;
+      // divider
+      {flexShrink: 0, onOverflow: 'omit', value: SEPARATOR_BEFORE_LABEL},
+
+      // prefix
+      {flexShrink: 0, onOverflow: 'omit', value: prefix},
+    ];
+    const getElements = (transactionMemo: string): LabelElement[] => [
+      ...getElementsBeforeLabel(transactionMemo),
+      ...match.label.memo,
+    ];
+    // TODO: Maybe take this in as a function arg rather than assuming 200 here
+    const renderMemo = (transactionMemo: string) =>
+      renderLabel(getElements(transactionMemo), YNAB_MAX_MEMO_LENGTH);
+
+    const {transactionMatch} = match;
+    if (transactionMatch == null) {
+      return {
+        ...match,
+        newMemo: renderMemo(''),
+        skippedTransaction: match.skippedTransaction ?? null,
+      };
+    }
+
+    /** Write nothing to the transaction, and say why */
+    const skip = (message: string): LabelTransactionMatchFinalized => ({
+      ...match,
+      newMemo: renderMemo(''),
+      skippedTransaction: transactionMatch,
+      transactionMatch: null,
+      warnings: [...match.warnings, {message: `${message} Left out.`}],
+    });
 
     if (
-      labelFullLength > charsRemainingForLabel &&
-      charsRemainingForLabel <=
-        REMAINING_CHARS_AVAILABLE_FOR_LABEL_WARNING_THRESHOLD
+      match.label.subTransactions != null &&
+      transactionMatch.subtransactions.length > 0
     ) {
-      newWarnings.push({
-        message: `Insufficient space to add label. ${charsRemainingForLabel} characters available for label.`,
-      });
+      // YNAB does not allow changing the lines of an existing split, and refuses
+      // the whole request. Leave this one out, so that the others go through.
+      return skip('The transaction is already split.');
     }
 
-    if (isSuspectedAlreadyLabeled(transactionMemo)) {
-      newWarnings.push({
-        message: `Transaction appears to already be labeled.`,
-      });
-    }
+    const transactionMemo = (transactionMatch.memo ?? '').trim();
+    const newMemo = renderMemo(transactionMemo);
 
-    const newMemo = renderLabel(
-      [
-        // YNAB transaction memo
-        {
-          flexShrink: 0,
-          onOverflow: ON_TRUNCATE_TYPES.truncate,
-          value: transactionMemo,
-        },
-
-        // divider
-        {flexShrink: 0, onOverflow: 'omit', value: SEPARATOR_BEFORE_LABEL},
-
-        // prefix
-        {flexShrink: 0, onOverflow: 'omit', value: prefix},
-
-        // label parts
-        ...match.label.memo,
-      ],
-      // TODO: Maybe take this in as a function arg rather than assuming 200 here
-      YNAB_MAX_MEMO_LENGTH,
+    // Never write the same label twice, whatever the filters say
+    const separatorPosition = transactionMemo.lastIndexOf(
+      SEPARATOR_BEFORE_LABEL,
     );
-    return {...match, newMemo, warnings: newWarnings};
+    if (
+      separatorPosition !== -1 &&
+      renderMemo(transactionMemo.slice(0, separatorPosition)) ===
+        transactionMemo
+    ) {
+      return skip('The transaction already has this label.');
+    }
+
+    // Whatever has to be shortened, it is never the memo that was there before
+    const memoBeforeLabel = renderLabelNoLimit(
+      getElementsBeforeLabel(transactionMemo),
+    );
+    const labelText = newMemo.startsWith(memoBeforeLabel)
+      ? newMemo.slice(memoBeforeLabel.length).trim()
+      : '';
+    const isShortened =
+      renderLabelNoLimit(getElements(transactionMemo)).length >
+      YNAB_MAX_MEMO_LENGTH;
+    const charsRemainingForLabel =
+      YNAB_MAX_MEMO_LENGTH - transactionMemo.length;
+
+    if (
+      isShortened &&
+      (charsRemainingForLabel <=
+        REMAINING_CHARS_AVAILABLE_FOR_LABEL_WARNING_THRESHOLD ||
+        labelText === '' ||
+        labelText === ELLIPSIS)
+    ) {
+      return skip(
+        `Not enough room for the label: the memo has ${transactionMemo.length} of ${YNAB_MAX_MEMO_LENGTH} characters.`,
+      );
+    }
+    if (labelText === '') {
+      return skip('The label is empty.');
+    }
+
+    return {
+      ...match,
+      newMemo,
+      skippedTransaction: null,
+      warnings: isSuspectedAlreadyLabeled(transactionMemo)
+        ? [
+            ...match.warnings,
+            {message: `Transaction appears to already be labeled.`},
+          ]
+        : match.warnings,
+    };
   });
 }
 
