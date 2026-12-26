@@ -37,6 +37,7 @@ type TransactionData = {
   amount: number | null;
   date: Date | null;
   isAmountCertain: boolean;
+  isChargeToCard: boolean;
 };
 
 type TransactionDataNonNullable = {
@@ -164,6 +165,11 @@ function getTransactionDataFromAmazonPaymentsEntry(
       amount: parseLocaleNumber(moneyText),
       date: bestDatesInOrder[0]?.date ?? null,
       isAmountCertain: true,
+      // Only what the bank charged can be in YNAB, and not a gift card. The files
+      // can have other kinds of spaces between the words
+      isChargeToCard:
+        !/gift\s+card|points/i.test(s) &&
+        (bestDatesInOrder.length > 0 || /ending\s+in/i.test(s)),
     };
   }
 
@@ -187,6 +193,7 @@ function getTransactionDataFromAmazonPaymentsEntry(
     amount: chosenCurrencyAmountCandidate?.amount ?? null,
     date: chosenDateCandidate?.date ?? null,
     isAmountCertain: false,
+    isChargeToCard: false,
   };
 
   return result;
@@ -282,8 +289,8 @@ export function getLabelsFromAmazonOrders(
         parsedOrderTotal,
       );
       const certainCharges = paymentsData.flatMap(
-        ({amount, date, isAmountCertain}) =>
-          isAmountCertain && amount != null && amount > 0
+        ({amount, date, isAmountCertain, isChargeToCard}) =>
+          isAmountCertain && isChargeToCard && amount != null && amount > 0
             ? [{amount, date: date ?? parsedDate}]
             : [],
       );

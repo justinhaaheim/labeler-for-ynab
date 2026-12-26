@@ -140,6 +140,24 @@ describe('labels from an Amazon file', () => {
       ]);
     });
 
+    it('makes no label for the part that a gift card paid', () => {
+      for (const giftCard of [
+        'Amazon gift card: $2.00',
+        'Amazon gift card: March 11, 2020: $2.00',
+        '$2.00',
+      ]) {
+        expect(
+          getAmountsAndDates(`${giftCard}; ${card}: March 11, 2020: $23.00; `),
+        ).toEqual([[-23, '2020-03-11']]);
+      }
+    });
+
+    it('recognises a card also with other kinds of spaces', () => {
+      expect(
+        getAmountsAndDates('Visa\u00a0ending\u00a0in\u00a00000: $10.00; '),
+      ).toEqual([[-10, '2020-03-10']]);
+    });
+
     it('uses the date of the order for a charge without a date', () => {
       expect(
         getAmountsAndDates(

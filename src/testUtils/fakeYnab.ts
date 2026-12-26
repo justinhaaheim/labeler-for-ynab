@@ -207,6 +207,18 @@ export function installFakeYnab(
 
     const isTransactionsPath = /^\/budgets\/[^/]+\/transactions$/.test(path);
 
+    if (method === 'GET' && isTransactionsPath) {
+      const sinceDate = searchParams.get('since_date');
+      return jsonResponse(200, {
+        data: {
+          server_knowledge: 1,
+          transactions: getTransactions().filter(
+            (t) => sinceDate == null || t.date >= sinceDate,
+          ),
+        },
+      });
+    }
+
     if (method === 'PATCH' && isTransactionsPath) {
       const updates = body?.transactions ?? [];
 

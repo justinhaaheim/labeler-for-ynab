@@ -1,6 +1,7 @@
 import type {LabelElement} from './LabelElements';
 import type {LabelTransactionMatchFinalized} from './Matching';
 
+import dayjs from 'dayjs';
 import nullthrows from 'nullthrows';
 import {v4 as uuidv4} from 'uuid';
 import {
@@ -10,6 +11,7 @@ import {
   type TransactionDetail,
 } from 'ynab';
 
+import {getDateString} from './DateUtils';
 import isNonNullable from './isNonNullable';
 import restoreMemo from './restoreMemo';
 import {
@@ -66,6 +68,7 @@ export type UpdateMethod = 'delete-and-recreate' | 'update';
  * - original-not-deleted: both the split and its copy are in YNAB
  * - original-changed: both are in YNAB, and the split was changed since the copy was made
  * - original-gone: the transaction was no longer in YNAB, so there is nothing to undo
+ * - was-not-saved: the sync got no answer, and its label is not in YNAB
  * - memo-left-as-it-is: the memo was changed in YNAB, so that the label cannot be taken out (or put back)
  */
 export type UndoFailure =
@@ -74,7 +77,8 @@ export type UndoFailure =
   | 'nothing-changed'
   | 'original-changed'
   | 'original-gone'
-  | 'original-not-deleted';
+  | 'original-not-deleted'
+  | 'was-not-saved';
 
 export type UpdateLogEntryV1 = {
   error?: Error;
@@ -273,7 +277,7 @@ function getEarliestDate(transactions: TransactionDetail[]): string {
 /**
  * Find out what a sync did when its answer was lost. Null when it did nothing.
  * When YNAB cannot be read either, the entries say that the outcome is unknown.
- * An undo reads each transaction first, so it is safe for those as well.
+ * An undo of those writes only where it finds the label (see wasNeverSaved).
  */
 async function settleSyncWithoutAnswer({
   accountID,
@@ -312,17 +316,25 @@ async function settleSyncWithoutAnswer({
     }));
   }
 
-  const logs = updateLogsInProgress.map((log) => {
+  const logs = updateLogsInProgress.map((log): UpdateLogEntryV1 => {
     const current = currentTransactions.get(log.transactionID) ?? null;
+    const memo = current?.memo ?? '';
+    const memoSent = log.transactionUpdatesApplied?.memo ?? '';
+    const isSaved = current != null && memo === memoSent;
+    const isUnchanged = memo === (log.previousTransactionDetail.memo ?? '');
     return {
       ...log,
-      newTransactionDetail: current,
-      updateSucceeded:
-        current != null &&
-        (current.memo ?? '') === (log.transactionUpdatesApplied?.memo ?? ''),
+      ...(current != null && !isSaved && !isUnchanged
+        ? {isOutcomeUnknown: true}
+        : {}),
+      newTransactionDetail:
+        current == null ? null : {...current, memo: memoSent},
+      updateSucceeded: isSaved,
     };
   });
-  return logs.some((log) => log.updateSucceeded) ? logs : null;
+  return logs.some((log) => log.updateSucceeded || log.isOutcomeUnknown)
+    ? logs
+    : null;
 }
 
 export type SyncResult =
@@ -494,6 +506,8 @@ function convertTransactionDetailToNewTransaction(
 /** Read the split, create the copy, delete the split */
 const REQUESTS_PER_SPLIT_UNDO = 3;
 
+const SNAPSHOT_EXTRA_DAYS = 31;
+
 /** Null when the transaction is not in YNAB (any more). Throws when that cannot be known. */
 async function getTransactionIfPresent(
   ynabAPI: API,
@@ -533,9 +547,22 @@ function getLookalikeIDs(
     .map((t) => t.id);
 }
 
-/** The transactions of an account, read right before an undo */
-type AccountSnapshot = {
-  accountID: string;
+/**
+ * True when a sync without an answer left a transaction as it was. Whatever is in
+ * it now is the user's own, so an undo must not touch it.
+ */
+function wasNeverSaved(
+  log: UpdateLogEntryV1,
+  current: TransactionDetail,
+): boolean {
+  return (
+    log.isOutcomeUnknown === true &&
+    (current.memo ?? '') === (log.previousTransactionDetail.memo ?? '')
+  );
+}
+
+/** The transactions of the budget, read right before an undo */
+type BudgetSnapshot = {
   sinceDate: string;
   transactions: TransactionDetail[];
 };
@@ -549,17 +576,17 @@ type AccountSnapshot = {
  * second attempt never makes a second copy.
  */
 async function undoSyncStepViaDeleteAndRecreate({
-  accountSnapshot,
+  budgetSnapshot,
   allLogs,
   budgetID,
   earlierAttempts,
   log,
   ynabAPI,
 }: {
-  accountSnapshot: AccountSnapshot;
   /** Every entry until now, the oldest first, with those of this undo */
   allLogs: UpdateLogEntryV1[];
   budgetID: string;
+  budgetSnapshot: BudgetSnapshot;
   /** The entries of earlier undos of this same transaction */
   earlierAttempts: UpdateLogEntryV1[];
   log: UpdateLogEntryV1;
@@ -603,7 +630,9 @@ async function undoSyncStepViaDeleteAndRecreate({
     return {
       shouldContinue:
         failure == null ||
-        failure.undoFailure === 'original-gone' ||
+        ['memo-left-as-it-is', 'original-gone', 'was-not-saved'].includes(
+          failure.undoFailure,
+        ) ||
         isRefusedForThisTransaction(failure.error),
       undoLog: {
         ...(failure != null ? {...failure, error: failure.error as Error} : {}),
@@ -667,6 +696,7 @@ async function undoSyncStepViaDeleteAndRecreate({
 
   if (copy != null) {
     original = nullthrows(attemptWithCopy).previousTransactionDetail;
+    isLabelLeftInMemo = attemptWithCopy?.isLabelLeftInMemo ?? false;
   } else {
     const attemptsWithoutAnswer = earlierAttempts.filter(
       (attempt) => attempt.undoFailure === 'copy-may-exist',
@@ -702,24 +732,34 @@ async function undoSyncStepViaDeleteAndRecreate({
       written: log.newTransactionDetail?.memo,
     });
     const memo = restored != null ? restored.memo : original.memo ?? null;
+    if (wasNeverSaved(log, original)) {
+      return getResult({
+        error: new Error('The label was not saved.'),
+        undoFailure: 'was-not-saved',
+      });
+    }
+    if (log.isOutcomeUnknown === true && restored == null) {
+      return getResult({
+        error: new Error('The memo was changed in YNAB.'),
+        undoFailure: 'memo-left-as-it-is',
+      });
+    }
     isLabelLeftInMemo = restored == null;
     Object.assign(newTransactionUpdatesToApply, {memo});
 
-    const lookalikeIDs = getLookalikeIDs(
-      accountSnapshot.transactions,
-      original,
-    );
+    const lookalikeIDs = getLookalikeIDs(budgetSnapshot.transactions, original);
 
     if (mayCopyExist) {
       const canBeTheCopy = (id: string) =>
         attemptsWithoutAnswer.some(
           (attempt) =>
-            !(attempt.lookalikeIDsBeforeCreate ?? []).includes(id) &&
+            // The others stopped before they could make a copy
+            attempt.lookalikeIDsBeforeCreate != null &&
+            !attempt.lookalikeIDsBeforeCreate.includes(id) &&
             !getTransactionIDsKnownBefore(attempt, allLogs).has(id),
         );
       const wouldSnapshotShowTheCopy =
-        original.account_id === accountSnapshot.accountID &&
-        original.date >= accountSnapshot.sinceDate;
+        original.date >= budgetSnapshot.sinceDate;
 
       if (!wouldSnapshotShowTheCopy || lookalikeIDs.some(canBeTheCopy)) {
         return {
@@ -855,16 +895,20 @@ export async function undoSyncLabelsToYnab({
   }
 
   // Before anything is changed, so that a failure here leaves everything as it was
-  const sinceDate = getEarliestDate(
-    logsToUndo.map((log) => log.previousTransactionDetail),
+  // The whole budget and some days more, because a transaction, or the copy of one,
+  // can have been moved to another account or day
+  const sinceDate = getDateString(
+    dayjs(
+      getEarliestDate(logsToUndo.map((log) => log.previousTransactionDetail)),
+    )
+      .subtract(SNAPSHOT_EXTRA_DAYS, 'day')
+      .toDate(),
   );
-  const response = await ynabAPI.transactions.getTransactionsByAccount(
+  const response = await ynabAPI.transactions.getTransactions(
     budgetID,
-    accountID,
     sinceDate,
   );
-  const accountSnapshot: AccountSnapshot = {
-    accountID,
+  const budgetSnapshot: BudgetSnapshot = {
     sinceDate,
     transactions: response.data.transactions,
   };
@@ -880,7 +924,7 @@ export async function undoSyncLabelsToYnab({
       allLogsBefore,
     );
     let current: TransactionDetail | null =
-      accountSnapshot.transactions.find((t) => t.id === transactionID) ?? null;
+      budgetSnapshot.transactions.find((t) => t.id === transactionID) ?? null;
     if (current == null) {
       // It can have another account or date by now
       current = await getTransactionIfPresent(ynabAPI, budgetID, transactionID);
@@ -898,20 +942,25 @@ export async function undoSyncLabelsToYnab({
             written: writtenDetail.memo,
           });
 
-    if (current == null || restored == null) {
+    const undoFailure: UndoFailure | null =
+      current == null
+        ? 'original-gone'
+        : wasNeverSaved(log, current)
+        ? 'was-not-saved'
+        : restored == null
+        ? 'memo-left-as-it-is'
+        : null;
+
+    if (current == null || restored == null || undoFailure != null) {
       // One transaction that YNAB does not know would stop the whole request
       memoLogsThatFailed.push({
-        error: new Error(
-          current == null
-            ? 'The transaction is no longer in YNAB.'
-            : 'The memo was changed in YNAB, and was left as it is.',
-        ),
+        error: new Error('Nothing was changed.'),
         label: log.label,
         newTransactionDetail: null,
         previousTransactionDetail: writtenDetail,
         transactionID,
         transactionUpdatesApplied: null,
-        undoFailure: current == null ? 'original-gone' : 'memo-left-as-it-is',
+        undoFailure: undoFailure ?? 'nothing-changed',
         updateMethod: 'update',
         updateSucceeded: false,
       });
@@ -996,9 +1045,9 @@ export async function undoSyncLabelsToYnab({
     }
 
     const {shouldContinue, undoLog} = await undoSyncStepViaDeleteAndRecreate({
-      accountSnapshot,
       allLogs: [...allLogsBefore, ...undoLogsFromDeleteAndRecreateActions],
       budgetID,
+      budgetSnapshot,
       earlierAttempts: getEarlierAttempts(log),
       log,
       ynabAPI,

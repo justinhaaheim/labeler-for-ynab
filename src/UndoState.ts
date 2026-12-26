@@ -31,6 +31,7 @@ export function getLogsLeftToUndo(
         (log) =>
           log.updateSucceeded ||
           log.undoFailure === 'original-gone' ||
+          log.undoFailure === 'was-not-saved' ||
           log.undoFailure === 'memo-left-as-it-is',
       )
       .map((log) => log.previousTransactionDetail.id),
@@ -155,7 +156,7 @@ function getUndoFailureMessage(log: UpdateLogEntryV1): string | null {
   ].join(', ');
 
   if (log.undoFailure == null) {
-    return `${name}: the memo was changed in YNAB, so it was kept as it is. Look whether a part of the label is still in it.`;
+    return `${name}: the memo was changed in YNAB, so it was kept as it is. Look whether the label in it is right.`;
   }
 
   switch (log.undoFailure) {
@@ -169,6 +170,8 @@ function getUndoFailureMessage(log: UpdateLogEntryV1): string | null {
       return `${name}: this transaction is in YNAB twice now, once with the split lines and once without. Press Undo again, or delete the one with the lines in YNAB.`;
     case 'memo-left-as-it-is':
       return `${name}: the memo was changed in YNAB, so it was left as it is.`;
+    case 'was-not-saved':
+      return `${name}: this label was not saved, so there was nothing to undo.`;
     case 'original-changed':
       return `${name}: this transaction is in YNAB twice now. The one with the split lines was changed since, so it was not deleted. Move over what you want to keep, then delete it in YNAB.`;
     case 'original-gone':
