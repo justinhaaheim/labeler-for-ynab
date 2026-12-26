@@ -159,6 +159,11 @@ function getUndoFailureMessage(log: UpdateLogEntryV1): string | null {
     return `${name}: the memo was changed in YNAB, so it was kept as it is. Look whether the label in it is right.`;
   }
 
+  const linesNote =
+    log.previousTransactionDetail.subtransactions.length > 0
+      ? ' It has split lines: look in YNAB whether they are from the sync.'
+      : '';
+
   switch (log.undoFailure) {
     case 'nothing-changed':
       return `${name}: not undone, and nothing was changed. ${getYNABErrorMessage(
@@ -169,9 +174,9 @@ function getUndoFailureMessage(log: UpdateLogEntryV1): string | null {
     case 'original-not-deleted':
       return `${name}: this transaction is in YNAB twice now, once with the split lines and once without. Press Undo again, or delete the one with the lines in YNAB.`;
     case 'memo-left-as-it-is':
-      return `${name}: the memo was changed in YNAB, so it was left as it is.`;
+      return `${name}: the memo was changed in YNAB, so it was left as it is.${linesNote}`;
     case 'was-not-saved':
-      return `${name}: this label was not saved, so there was nothing to undo.`;
+      return `${name}: this label is not in YNAB, so there was nothing to undo.${linesNote}`;
     case 'original-changed':
       return `${name}: this transaction is in YNAB twice now. The one with the split lines was changed since, so it was not deleted. Move over what you want to keep, then delete it in YNAB.`;
     case 'original-gone':

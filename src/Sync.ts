@@ -277,7 +277,7 @@ function getEarliestDate(transactions: TransactionDetail[]): string {
 /**
  * Find out what a sync did when its answer was lost. Null when it did nothing.
  * When YNAB cannot be read either, the entries say that the outcome is unknown.
- * An undo of those writes only where it finds the label (see wasNeverSaved).
+ * An undo of those writes only where it finds the label (see getReasonNotToUndo).
  */
 async function settleSyncWithoutAnswer({
   accountID,
@@ -506,7 +506,10 @@ function convertTransactionDetailToNewTransaction(
 /** Read the split, create the copy, delete the split */
 const REQUESTS_PER_SPLIT_UNDO = 3;
 
-const SNAPSHOT_EXTRA_DAYS = 31;
+/** The copy of a split can have been moved to any day since it was made */
+const SNAPSHOT_EXTRA_DAYS = 366;
+
+const LEFT_AS_IT_IS_MESSAGE = 'At least one transaction was left as it is.';
 
 /** Null when the transaction is not in YNAB (any more). Throws when that cannot be known. */
 async function getTransactionIfPresent(
@@ -548,17 +551,29 @@ function getLookalikeIDs(
 }
 
 /**
- * True when a sync without an answer left a transaction as it was. Whatever is in
- * it now is the user's own, so an undo must not touch it.
+ * Why the undo of a sync without an answer must not touch a transaction. Null when
+ * the label of the sync is certainly in it. Everything else is the user's own.
  */
-function wasNeverSaved(
+function getReasonNotToUndo(
   log: UpdateLogEntryV1,
   current: TransactionDetail,
-): boolean {
-  return (
-    log.isOutcomeUnknown === true &&
-    (current.memo ?? '') === (log.previousTransactionDetail.memo ?? '')
-  );
+  isLabelFound: boolean,
+): 'memo-left-as-it-is' | 'was-not-saved' | null {
+  const currentMemo = (current.memo ?? '').trim();
+  const previousMemo = (log.previousTransactionDetail.memo ?? '').trim();
+  const writtenMemo = (log.newTransactionDetail?.memo ?? '').trim();
+
+  if (log.isOutcomeUnknown !== true || currentMemo === writtenMemo) {
+    return null;
+  }
+  if (currentMemo === previousMemo) {
+    return 'was-not-saved';
+  }
+  // The same words can have been in the memo before
+  const label = writtenMemo.slice(previousMemo.length).trim();
+  return isLabelFound && !previousMemo.includes(label)
+    ? null
+    : 'memo-left-as-it-is';
 }
 
 /** The transactions of the budget, read right before an undo */
@@ -659,6 +674,7 @@ async function undoSyncStepViaDeleteAndRecreate({
     .pop();
   if (attemptWithCopy != null) {
     const originalWhenCopied = attemptWithCopy.previousTransactionDetail;
+    isLabelLeftInMemo = attemptWithCopy.isLabelLeftInMemo ?? false;
     try {
       copy = await getTransactionIfPresent(
         ynabAPI,
@@ -696,7 +712,6 @@ async function undoSyncStepViaDeleteAndRecreate({
 
   if (copy != null) {
     original = nullthrows(attemptWithCopy).previousTransactionDetail;
-    isLabelLeftInMemo = attemptWithCopy?.isLabelLeftInMemo ?? false;
   } else {
     const attemptsWithoutAnswer = earlierAttempts.filter(
       (attempt) => attempt.undoFailure === 'copy-may-exist',
@@ -732,18 +747,6 @@ async function undoSyncStepViaDeleteAndRecreate({
       written: log.newTransactionDetail?.memo,
     });
     const memo = restored != null ? restored.memo : original.memo ?? null;
-    if (wasNeverSaved(log, original)) {
-      return getResult({
-        error: new Error('The label was not saved.'),
-        undoFailure: 'was-not-saved',
-      });
-    }
-    if (log.isOutcomeUnknown === true && restored == null) {
-      return getResult({
-        error: new Error('The memo was changed in YNAB.'),
-        undoFailure: 'memo-left-as-it-is',
-      });
-    }
     isLabelLeftInMemo = restored == null;
     Object.assign(newTransactionUpdatesToApply, {memo});
 
@@ -770,6 +773,15 @@ async function undoSyncStepViaDeleteAndRecreate({
           shouldContinue: true,
         };
       }
+    }
+
+    // Only now, because a copy that may exist has to be reported in any case
+    const reasonNotToUndo = getReasonNotToUndo(log, original, restored != null);
+    if (reasonNotToUndo != null) {
+      return getResult({
+        error: new Error(LEFT_AS_IT_IS_MESSAGE),
+        undoFailure: reasonNotToUndo,
+      });
     }
 
     // Somebody has joined the split by hand, so only the memo is left to restore
@@ -945,16 +957,13 @@ export async function undoSyncLabelsToYnab({
     const undoFailure: UndoFailure | null =
       current == null
         ? 'original-gone'
-        : wasNeverSaved(log, current)
-        ? 'was-not-saved'
-        : restored == null
-        ? 'memo-left-as-it-is'
-        : null;
+        : getReasonNotToUndo(log, current, restored != null) ??
+          (restored == null ? 'memo-left-as-it-is' : null);
 
     if (current == null || restored == null || undoFailure != null) {
       // One transaction that YNAB does not know would stop the whole request
       memoLogsThatFailed.push({
-        error: new Error('Nothing was changed.'),
+        error: new Error(LEFT_AS_IT_IS_MESSAGE),
         label: log.label,
         newTransactionDetail: null,
         previousTransactionDetail: writtenDetail,

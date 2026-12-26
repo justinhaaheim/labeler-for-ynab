@@ -806,7 +806,7 @@ describe('the undo of a sync that was not saved', () => {
     expect(ynab.getTransactions()).toEqual(before);
     expect(undoLog.logs[0]?.undoFailure).toBe('was-not-saved');
     expect(getUpdateMessages(undoLog, [syncLog, undoLog])[0]).toContain(
-      'was not saved',
+      'look in YNAB whether they are from the sync',
     );
   });
 
@@ -815,6 +815,38 @@ describe('the undo of a sync that was not saved', () => {
     const {syncLog, ynab} = await setUpUnknownSync(memo);
     await undo([syncLog]);
     expect(ynab.getTransactions()[0]?.memo).toBe(memo);
+  });
+
+  it('leaves the same words alone also when more were added', async () => {
+    const {syncLog, ynab} = await setUpUnknownSync('✳️ Garden hose for Bo');
+    const memo = '✳️ Garden hose for Bo and Al';
+    ynab.updateTransaction('t1', {memo});
+    await undo([syncLog]);
+    expect(ynab.getTransactions()[0]?.memo).toBe(memo);
+  });
+
+  it('keeps warning about a copy that may exist', async () => {
+    // The labels are saved, but neither that answer nor the read after it arrives
+    const ynab = installFakeYnab([makeFakeTransaction()]);
+    ynab.config.failWith = (request) =>
+      request.method === 'PATCH'
+        ? 'answer-lost'
+        : ynab.requests.some(({method}) => method === 'PATCH')
+        ? 'network-error'
+        : null;
+    const syncLog = await fetchMatchAndSync(ynabAPI, [makeSplitLabel()]);
+    ynab.config.failWith = ({method}) =>
+      method === 'POST' ? 'answer-lost' : null;
+    const firstTry = await undo([syncLog]);
+    ynab.config.failWith = undefined;
+    ynab.updateTransaction('t1', {memo: null});
+
+    const secondTry = await undo([syncLog, firstTry], syncLog);
+    expect(ynab.getTransactions()).toHaveLength(2);
+    expect(secondTry.logs[0]?.undoFailure).toBe('copy-may-exist');
+    expect(getUndoableUpdateIDs([syncLog, firstTry, secondTry])).toEqual(
+      new Set([syncLog.updateID]),
+    );
   });
 
   it('leaves a split alone when the memo was changed since', async () => {
@@ -905,6 +937,7 @@ describe('something else happens before an undo is tried again', () => {
     ['the memo', {memo: 'a gift'}],
     ['a later day', {date: '2020-03-12'}],
     ['an earlier day', {date: '2020-03-02'}],
+    ['a much earlier day', {date: '2019-12-20'}],
     ['the account', {account_id: 'account-2'}],
     ['the payee', {payee_id: 'payee-2', payee_name: 'Gifts'}],
   ])(
@@ -957,8 +990,12 @@ describe('something else happens before an undo is tried again', () => {
     ynab.updateTransaction('t1', {memo: '✳️ Garden ho'});
     ynab.config.failWith = ({method}) => (method === 'DELETE' ? 500 : null);
     const firstTry = await undo([syncLog]);
+    // The copy cannot even be read
+    ynab.config.failWith = ({path}) =>
+      path.endsWith('/created-1') ? 500 : null;
+    const failedTry = await undo([syncLog, firstTry], syncLog);
     ynab.config.failWith = undefined;
-    const secondTry = await undo([syncLog, firstTry], syncLog);
+    const secondTry = await undo([syncLog, firstTry, failedTry], syncLog);
     expect(secondTry.logs[0]).toMatchObject({
       isLabelLeftInMemo: true,
       updateSucceeded: true,
